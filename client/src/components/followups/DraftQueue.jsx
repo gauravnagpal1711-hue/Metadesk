@@ -1,6 +1,8 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api.js';
 import StageBadge from './StageBadge.jsx';
+import ConversationDialog from './ConversationDialog.jsx';
+import { writeClipboard } from './clipboard.js';
 
 const STATUS = {
   pending: { label: '🟡 Pending', tone: 'warn' },
@@ -25,23 +27,6 @@ function pageNumbers(page, pages) {
   return wanted.flatMap((n, i) => (i && n - wanted[i - 1] > 1 ? [null, n] : [n]));
 }
 
-async function writeClipboard(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    // Plain-http or older browsers have no clipboard API.
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    area.remove();
-    if (!ok) throw new Error('Could not copy — select the text and copy it yourself.');
-  }
-}
-
 /** `request` = { stageId, n }: the settings tab asking for one stage's pending drafts. */
 export default function DraftQueue({ stages, campaigns, enabled, active, request, notify }) {
   const [form, setForm] = useState(NO_FILTERS);
@@ -52,6 +37,7 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
   const [expanded, setExpanded] = useState(null);
   const [editing, setEditing] = useState(null); // { id, text }
   const [copiedId, setCopiedId] = useState(null);
+  const [convo, setConvo] = useState(null); // draft whose full conversation is open
   const [busy, setBusy] = useState(false);
   const latest = useRef(0);
   const loaded = useRef(false);
@@ -101,6 +87,21 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
     } catch (e) {
       notify(e.message, 'bad');
       return false;
+    }
+  }
+
+  /** Has the AI write this draft again from the lead's chat as it is now. Resolves to the new draft, or null. */
+  async function rewriteDraft(id) {
+    try {
+      const r = await api.post(`/messages/drafts/${id}/regenerate`);
+      setData((d) => ({
+        ...d,
+        drafts: d.drafts.map((row) => (row.id === id ? { ...row, draft_message: r.draft_message, template_id: r.template_id, status: r.status } : row))
+      }));
+      return r;
+    } catch (e) {
+      notify(e.message, 'bad');
+      return null;
     }
   }
 
@@ -229,10 +230,13 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
                     </td>
                     <td><span className={`tag ${STATUS[d.status].tone}`}>{STATUS[d.status].label}</span></td>
                     <td className="fu-actions" onClick={(e) => e.stopPropagation()}>
-                      <button className="btn ghost sm" title="Edit" aria-label="Edit draft" onClick={() => setEditing({ id: d.id, text: d.draft_message })}>✏️</button>
-                      <button className="btn ghost sm" title="Copy" aria-label="Copy draft" onClick={() => copyToClipboard(d)}>{copiedId === d.id ? '✅' : '📋'}</button>
-                      <button className="btn ghost sm" title="Mark as sent" aria-label="Mark as sent" onClick={() => patchDraft(d.id, { status: 'sent' })} disabled={d.status === 'sent'}>✅ Sent</button>
-                      <button className="btn ghost sm" title="Skip" aria-label="Skip draft" onClick={() => patchDraft(d.id, { status: 'skipped' })} disabled={d.status === 'skipped'}>⏭️ Skip</button>
+                      <div className="fu-actions-wrap">
+                        <button className="btn sm" title="Read the full conversation before sending" aria-label="Open conversation" onClick={() => setConvo(d)}>💬 Conversation</button>
+                        <button className="btn ghost sm" title="Edit" aria-label="Edit draft" onClick={() => setEditing({ id: d.id, text: d.draft_message })}>✏️</button>
+                        <button className="btn ghost sm" title="Copy" aria-label="Copy draft" onClick={() => copyToClipboard(d)}>{copiedId === d.id ? '✅' : '📋'}</button>
+                        <button className="btn ghost sm" title="Mark as sent" aria-label="Mark as sent" onClick={() => patchDraft(d.id, { status: 'sent' })} disabled={d.status === 'sent'}>✅ Sent</button>
+                        <button className="btn ghost sm" title="Skip" aria-label="Skip draft" onClick={() => patchDraft(d.id, { status: 'skipped' })} disabled={d.status === 'skipped'}>⏭️ Skip</button>
+                      </div>
                     </td>
                   </tr>
                   {isOpen && (
@@ -241,6 +245,9 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
                         <p className="fu-full">{d.draft_message}</p>
                         <div className="mono-label">Last message from lead</div>
                         <div className="fu-quote">{d.last_message || 'No message from this lead yet.'}</div>
+                        <div style={{ marginBottom: 12 }}>
+                          <button className="btn sm" onClick={() => setConvo(d)}>💬 Open full conversation</button>
+                        </div>
                         <label className="mono-label" htmlFor={`notes-${d.id}`}>Operator notes</label>
                         <textarea
                           id={`notes-${d.id}`}
@@ -281,6 +288,16 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
           ))}
           <button className="btn sm" onClick={() => goTo(data.page + 1)} disabled={data.page >= data.pages}>Next</button>
         </div>
+      )}
+
+      {convo && (
+        <ConversationDialog
+          key={convo.id}
+          draft={convo}
+          onPatch={(changes) => patchDraft(convo.id, changes)}
+          onRewrite={() => rewriteDraft(convo.id)}
+          onClose={() => setConvo(null)}
+        />
       )}
     </div>
   );

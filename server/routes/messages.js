@@ -7,7 +7,7 @@ import express from 'express';
 import { q, pool } from '../db.js';
 import { analyzeCampaignChats, aiConfigured, APPOINTMENT_KINDS } from '../services/followUpAIService.js';
 import {
-  ensureDefaultSettings, runForUser, followUpsEnabled, setFollowUpsEnabled
+  ensureDefaultSettings, runForUser, followUpsEnabled, setFollowUpsEnabled, regenerateDraft
 } from '../services/followUpScheduler.js';
 
 export const messagesRouter = express.Router();
@@ -67,8 +67,8 @@ async function campaignNames(userId) {
 async function settingsRows(userId) {
   const { rows } = await q(
     `SELECT f.id, f.stage_id, f.campaign_name, f.follow_up_after_days, f.appointment_reminder_days_before,
-            f.appointment_noshow_days_after, f.is_active, f.updated_at, s.name AS stage_name, s.color AS color_code,
-            s.requires_appointment_date
+            f.appointment_noshow_days_after, f.use_followup_date, f.is_active, f.updated_at, s.name AS stage_name,
+            s.color AS color_code, s.requires_appointment_date, s.requires_followup_date
      FROM stage_followup_settings f JOIN stages s ON s.id = f.stage_id
      WHERE f.user_id = $1 AND NOT s.is_lost ORDER BY s.position, f.campaign_name`,
     [userId]
@@ -218,8 +218,12 @@ messagesRouter.post('/followup-settings', handle(async (req, res) => {
     const row = {
       stage_id: stage.id,
       campaign_name: text(item.campaign_name, 500),
-      is_active: item.is_active === undefined ? null : !!item.is_active
+      is_active: item.is_active === undefined ? null : !!item.is_active,
+      use_followup_date: item.use_followup_date === undefined ? null : !!item.use_followup_date
     };
+    if (row.use_followup_date && !stage.requires_followup_date) {
+      throw bad(`"${stage.name}" does not ask for a follow-up date, so it can only use days.`);
+    }
     for (const [key, min, label] of DAY_FIELDS) {
       if (item[key] === undefined) { row[key] = null; continue; }
       const n = Number(item[key]);
@@ -238,16 +242,18 @@ messagesRouter.post('/followup-settings', handle(async (req, res) => {
       // Fields left out keep their saved value (or the default on a new row).
       await client.query(
         `INSERT INTO stage_followup_settings AS f (user_id, stage_id, campaign_name, follow_up_after_days,
-           appointment_reminder_days_before, appointment_noshow_days_after, is_active)
-         VALUES ($1,$2,$3,COALESCE($4::int,1),COALESCE($5::int,1),COALESCE($6::int,1),COALESCE($7::boolean,true))
+           appointment_reminder_days_before, appointment_noshow_days_after, is_active, use_followup_date)
+         VALUES ($1,$2,$3,COALESCE($4::int,1),COALESCE($5::int,1),COALESCE($6::int,1),COALESCE($7::boolean,true),
+           COALESCE($8::boolean,false))
          ON CONFLICT (stage_id, campaign_name) DO UPDATE SET
            follow_up_after_days = COALESCE($4::int, f.follow_up_after_days),
            appointment_reminder_days_before = COALESCE($5::int, f.appointment_reminder_days_before),
            appointment_noshow_days_after = COALESCE($6::int, f.appointment_noshow_days_after),
            is_active = COALESCE($7::boolean, f.is_active),
+           use_followup_date = COALESCE($8::boolean, f.use_followup_date),
            updated_at = now()`,
         [uid, r.stage_id, r.campaign_name, r.follow_up_after_days, r.appointment_reminder_days_before,
-          r.appointment_noshow_days_after, r.is_active]
+          r.appointment_noshow_days_after, r.is_active, r.use_followup_date]
       );
     }
     await client.query('COMMIT');
@@ -367,6 +373,13 @@ messagesRouter.post('/drafts/generate-now', handle(async (req, res) => {
     skipped: result.skipped,
     errors: result.errors
   });
+}));
+
+// Works while follow-ups are stopped: it is one explicit click, not an automatic run.
+messagesRouter.post('/drafts/:id/regenerate', handle(async (req, res) => {
+  const id = toId(req.params.id);
+  if (!id) throw bad('Draft not found.', 404);
+  res.json({ success: true, ...(await regenerateDraft(req.user.id, id)) });
 }));
 
 messagesRouter.patch('/drafts/:id', handle(async (req, res) => {

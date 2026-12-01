@@ -36,6 +36,9 @@ updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 UNIQUE (stage_id, campaign_name)
 );
 CREATE INDEX IF NOT EXISTS stage_followup_settings_user_idx ON stage_followup_settings(user_id);
+-- Follow-up stages only: draft on each lead's own follow-up date instead of
+-- follow_up_after_days after it entered the stage.
+ALTER TABLE stage_followup_settings ADD COLUMN IF NOT EXISTS use_followup_date BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS followup_analysis_cache (
 id SERIAL PRIMARY KEY,

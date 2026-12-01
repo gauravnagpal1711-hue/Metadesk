@@ -103,13 +103,13 @@ function richNodes(text, keyBase = 'r') {
   return out;
 }
 
-function RichText({ text }) {
+export function RichText({ text }) {
   if (!text) return null;
   return <span className="wa-text">{richNodes(text)}</span>;
 }
 
 /** `src` is the message's media URL (or a local data URL while still sending). */
-function MessageMedia({ mime, src }) {
+export function MessageMedia({ mime, src }) {
   if (!mime || !src) return null;
   if (mime.startsWith('image/')) return <img src={src} alt="" loading="lazy" decoding="async" className="wa-media-img" style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
   if (mime.startsWith('video/')) return <video src={src} controls preload="metadata" style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
@@ -162,7 +162,7 @@ function dayLabel(iso) {
 }
 
 /** The click-to-WhatsApp ad card WhatsApp shows above the first message. */
-function AdCard({ ad }) {
+export function AdCard({ ad }) {
   if (!ad) return null;
   return (
     <div className="wa-ad-card">

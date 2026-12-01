@@ -7,7 +7,9 @@
  */
 import cron from 'node-cron';
 import { q, getSetting, setSetting } from '../db.js';
-import { generateDraftMessage, cachedAnalysis, businessDescription } from './followUpAIService.js';
+import {
+  generateDraftMessage, cachedAnalysis, businessDescription, loadLeadContext, loadStyleSamples
+} from './followUpAIService.js';
 import { loadAppointmentSettings } from './appointmentMessages.js';
 
 // Ceiling on billable AI drafts per account per run (a bulk import can put
@@ -85,6 +87,10 @@ function dueRules(setting) {
       { kind: 'appointment_noshow', column: 'appointment_date', offset: -setting.appointment_noshow_days_after }
     ];
   }
+  // Due on the date set on the lead. Leads with no date are never due this way.
+  if (setting.use_followup_date && setting.requires_followup_date) {
+    return [{ kind: 'followup', column: 'followup_date', offset: 0 }];
+  }
   return [{ kind: 'followup', column: 'stage_changed_at', offset: -setting.follow_up_after_days }];
 }
 
@@ -126,6 +132,30 @@ async function bestTemplate(userId, stageId, kind, campaignName) {
   return rows[0] || null;
 }
 
+/** What drafting needs about an account, loaded once per run. */
+async function draftEnv(userId, appointmentSettings) {
+  return {
+    timeZone: appointmentSettings.timezone || 'Asia/Kolkata',
+    business: await businessDescription(userId),
+    operatorName: await operatorNameFor(userId, appointmentSettings),
+    styles: new Map() // campaign -> samples of how the operator writes, loaded when first needed
+  };
+}
+
+/**
+ * The text of one draft. With a template it is the template filled in. Without
+ * one, Claude is shown this lead's own chat and notes plus messages the operator
+ * really wrote, so the draft continues the conversation in their voice.
+ */
+async function writeDraft(userId, lead, { stageName, kind }, env, template) {
+  const base = { kind, operatorName: env.operatorName, business: env.business, timeZone: env.timeZone };
+  if (template) return generateDraftMessage(lead, stageName, null, template, base);
+  const campaign = lead.campaign_name || '';
+  if (!env.styles.has(campaign)) env.styles.set(campaign, await loadStyleSamples(userId, campaign));
+  const [chat, analysis] = await Promise.all([loadLeadContext(userId, lead.id), cachedAnalysis(userId, campaign)]);
+  return generateDraftMessage(lead, stageName, analysis, null, { ...base, ...chat, ...env.styles.get(campaign) });
+}
+
 async function generateForUser(userId, { stageId, campaignName } = {}) {
   const result = { created: 0, failed: 0, skipped: 0, errors: [] };
   if (!(await followUpsEnabled(userId))) return result;
@@ -135,7 +165,7 @@ async function generateForUser(userId, { stageId, campaignName } = {}) {
   const today = await todayFor(timeZone);
 
   const { rows: all } = await q(
-    `SELECT f.*, s.name AS stage_name, s.requires_appointment_date
+    `SELECT f.*, s.name AS stage_name, s.requires_appointment_date, s.requires_followup_date
      FROM stage_followup_settings f JOIN stages s ON s.id = f.stage_id
      WHERE f.user_id = $1 AND NOT s.is_lost ORDER BY s.position, f.campaign_name`,
     [userId]
@@ -151,8 +181,7 @@ async function generateForUser(userId, { stageId, campaignName } = {}) {
     settings = [...byStage.values()];
   }
 
-  const business = await businessDescription(userId);
-  const operatorName = await operatorNameFor(userId, appointmentSettings);
+  const env = await draftEnv(userId, appointmentSettings);
   let aiCalls = 0;
   let aiFailuresInARow = 0;
 
@@ -173,10 +202,7 @@ async function generateForUser(userId, { stageId, campaignName } = {}) {
             aiCalls++;
             usedAI = true;
           }
-          const analysis = template ? null : await cachedAnalysis(userId, lead.campaign_name);
-          const message = await generateDraftMessage(lead, setting.stage_name, analysis, template, {
-            kind: rule.kind, operatorName, business, timeZone
-          });
+          const message = await writeDraft(userId, lead, { stageName: setting.stage_name, kind: rule.kind }, env, template);
           if (usedAI) aiFailuresInARow = 0;
           const { rowCount } = await q(
             `INSERT INTO follow_up_drafts
@@ -210,6 +236,38 @@ export function runForUser(userId, options) {
   const run = (queue.get(userId) || Promise.resolve()).then(() => generateForUser(userId, options));
   queue.set(userId, run.catch(() => {}));
   return run;
+}
+
+const fail = (status, message) => Object.assign(new Error(message), { status });
+
+/**
+ * Writes a pending or reviewed draft again from the lead's chat as it is now (or
+ * from a template added since). The operator's own edits to it are replaced.
+ */
+export async function regenerateDraft(userId, draftId) {
+  const { rows } = await q(
+    `SELECT d.id, d.lead_id, d.stage_id, d.kind, d.status, s.name AS stage_name
+     FROM follow_up_drafts d JOIN stages s ON s.id = d.stage_id
+     WHERE d.id = $1 AND d.user_id = $2`,
+    [draftId, userId]
+  );
+  const draft = rows[0];
+  if (!draft) throw fail(404, 'Draft not found.');
+  if (!['pending', 'reviewed'].includes(draft.status)) throw fail(409, `This draft is already marked ${draft.status}.`);
+  const { rows: leads } = await q('SELECT * FROM leads WHERE id = $1 AND user_id = $2', [draft.lead_id, userId]);
+  const lead = leads[0];
+  if (!lead) throw fail(404, 'Lead not found.');
+
+  const env = await draftEnv(userId, await loadAppointmentSettings(userId));
+  const template = await bestTemplate(userId, draft.stage_id, draft.kind, lead.campaign_name);
+  const message = await writeDraft(userId, lead, { stageName: draft.stage_name, kind: draft.kind }, env, template);
+  const { rowCount } = await q(
+    `UPDATE follow_up_drafts SET draft_message = $3, template_id = $4, status = 'pending', updated_at = now()
+     WHERE id = $1 AND user_id = $2 AND status IN ('pending', 'reviewed')`,
+    [draft.id, userId, message, template?.id || null]
+  );
+  if (!rowCount) throw fail(409, 'This draft was just marked as sent or skipped.');
+  return { draft_message: message, template_id: template?.id || null, status: 'pending' };
 }
 
 /** The daily job: every account that has follow-ups started. */

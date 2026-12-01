@@ -1263,7 +1263,19 @@ a.wa-btn:hover { background: rgba(0, 168, 132, .2); }
 .fu-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
 .fu-stage { color: #fff; white-space: nowrap; }
 .fu-preview { color: var(--muted); max-width: 320px; }
-.fu-actions { white-space: nowrap; }
+.fu-actions { min-width: 150px; }
+.fu-actions-wrap { display: flex; flex-wrap: wrap; gap: 2px; max-width: 196px; }
+.fu-convo { width: 100%; max-width: 640px; height: min(780px, 92vh); display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.fu-convo-head { padding: 14px 16px 12px; }
+.fu-convo-head h2 { font-size: 16px; margin: 0 0 6px; }
+.fu-convo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; }
+.fu-convo-dates { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.fu-convo-warn { margin: 10px 0 0; border-left-color: var(--warn); background: var(--warn-soft); color: var(--ink); }
+.fu-convo .drawer-body { flex: 1 1 auto; min-height: 0; }
+/* a flex column, so your messages sit on the right and the lead's on the left */
+.fu-msg { display: flex; flex-direction: column; }
+.fu-convo-foot { border-top: 1px solid var(--line); padding: 12px 16px; background: var(--surface); }
+.fu-convo-foot .textarea { min-height: 76px; margin-top: 6px; }
 #draftsTable .tag { white-space: nowrap; }
 .fu-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
 .fu-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
@@ -1271,6 +1283,7 @@ a.wa-btn:hover { background: rgba(0, 168, 132, .2); }
 .fu-when-stack { display: grid; gap: 8px; }
 .fu-when { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .fu-days.input { width: 76px; padding: 5px 8px; }
+.fu-days.input:disabled { background: var(--line-soft); color: var(--muted-2); }
 .fu-card { cursor: pointer; text-align: left; font: inherit; }
 .fu-card:hover { border-color: var(--accent); }
 .fu-date { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }

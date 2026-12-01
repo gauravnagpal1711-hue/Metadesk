@@ -13,11 +13,12 @@ const PHRASE_LABELS = {
 const keyOf = (stageId, campaign) => `${stageId}|${campaign}`;
 /** Shown for a stage with nothing saved yet (a Won stage): off until switched on. */
 const UNSAVED = {
-  follow_up_after_days: 2, appointment_reminder_days_before: 1, appointment_noshow_days_after: 1, is_active: false
+  follow_up_after_days: 2, appointment_reminder_days_before: 1, appointment_noshow_days_after: 1,
+  use_followup_date: false, is_active: false
 };
 const FIELDS = Object.keys(UNSAVED);
 
-function DaysInput({ value, min, label, onChange }) {
+function DaysInput({ value, min, label, onChange, disabled }) {
   return (
     <input
       type="number"
@@ -26,6 +27,7 @@ function DaysInput({ value, min, label, onChange }) {
       max={365}
       value={value}
       aria-label={label}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
     />
   );
@@ -67,7 +69,13 @@ function SettingsTable({ stages, campaigns, notify }) {
   async function saveSettings() {
     const body = Object.entries(edits).map(([key, values]) => {
       const bar = key.indexOf('|');
-      return { stage_id: Number(key.slice(0, bar)), campaign_name: key.slice(bar + 1), ...values };
+      const stageId = Number(key.slice(0, bar));
+      // The date option only exists on stages that ask for a follow-up date.
+      const hasDate = stages.some((s) => s.id === stageId && s.requires_followup_date);
+      return {
+        stage_id: stageId, campaign_name: key.slice(bar + 1), ...values,
+        use_followup_date: hasDate && !!values.use_followup_date
+      };
     });
     setSaving(true);
     setError('');
@@ -100,8 +108,9 @@ function SettingsTable({ stages, campaigns, notify }) {
     <section className="fu-section">
       <div className="fu-head"><h2>Stage-Wise Follow-Up Days</h2></div>
       <p className="fu-hint">
-        Set how many days after a lead enters a stage before a follow-up draft is auto-generated. While follow-ups are on,
-        drafts are created daily at 9:00 AM India time, for you to review and send yourself.
+        Set how many days after a lead enters a stage before a follow-up draft is auto-generated. Stages that ask for a
+        follow-up date can use the date set on each lead instead. While follow-ups are on, drafts are created daily at
+        9:00 AM India time, for you to review and send yourself.
       </p>
       {error && <div className="notice bad">{error}</div>}
 
@@ -124,8 +133,17 @@ function SettingsTable({ stages, campaigns, notify }) {
               const values = valuesFor(stage.id, campaign);
               const own = campaign ? saved[keyOf(stage.id, campaign)] : null;
               const overrides = Object.values(saved).filter((r) => r.stage_id === stage.id && r.campaign_name);
-              const input = (field, min, label) => (
-                <DaysInput value={values[field]} min={min} label={`${stage.name}: ${label}`} onChange={(v) => change(stage.id, campaign, field, v)} />
+              const input = (field, min, label, disabled) => (
+                <DaysInput value={values[field]} min={min} label={`${stage.name}: ${label}`} disabled={disabled} onChange={(v) => change(stage.id, campaign, field, v)} />
+              );
+              /** Radio choosing between the day count and the lead's own follow-up date. */
+              const timing = (useDate) => (
+                <input
+                  type="radio"
+                  name={`fu-timing-${stage.id}`}
+                  checked={!!values.use_followup_date === useDate}
+                  onChange={() => change(stage.id, campaign, 'use_followup_date', useDate)}
+                />
               );
               return (
                 <tr key={stage.id}>
@@ -135,6 +153,16 @@ function SettingsTable({ stages, campaigns, notify }) {
                       <div className="fu-when-stack">
                         <div className="fu-when">Reminder {input('appointment_reminder_days_before', 0, 'reminder days before')} days BEFORE appointment</div>
                         <div className="fu-when">No-show follow-up {input('appointment_noshow_days_after', 1, 'no-show days after')} days AFTER</div>
+                      </div>
+                    ) : stage.requires_followup_date ? (
+                      <div className="fu-when-stack" role="radiogroup" aria-label={`${stage.name}: when to follow up`}>
+                        <div className="fu-when">
+                          <label className="fu-radio">{timing(false)} Follow-up after</label>
+                          {input('follow_up_after_days', 1, 'follow-up days', !!values.use_followup_date)} days
+                        </div>
+                        <div className="fu-when">
+                          <label className="fu-radio">{timing(true)} On the follow-up date set on each lead</label>
+                        </div>
                       </div>
                     ) : (
                       <div className="fu-when">Follow-up after {input('follow_up_after_days', 1, 'follow-up days')} days</div>
