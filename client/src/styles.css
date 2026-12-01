@@ -1247,6 +1247,47 @@ a.wa-btn:hover { background: rgba(0, 168, 132, .2); }
 .board-bar { flex-wrap: wrap; }
 .board-bar-actions { margin-left: auto; display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* ---------- messages & follow-ups ---------- */
+
+.fu-switch { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.fu-switch > div { flex: 1 1 260px; }
+.fu-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid var(--line); padding-bottom: 8px; overflow-x: auto; }
+.fu-tabs .drawer-tab { white-space: nowrap; }
+.fu-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.fu-head h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.fu-hint { color: var(--muted); font-size: 13px; margin: -4px 0 12px; }
+.fu-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.fu-bar .select, .fu-bar .input { width: auto; max-width: 240px; }
+.fu-section { margin-bottom: 26px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.fu-section:last-child { border-bottom: 0; }
+.fu-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.fu-stage { color: #fff; white-space: nowrap; }
+.fu-preview { color: var(--muted); max-width: 320px; }
+.fu-actions { white-space: nowrap; }
+#draftsTable .tag { white-space: nowrap; }
+.fu-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+.fu-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.fu-modal { width: 100%; max-width: 480px; max-height: 90vh; overflow-y: auto; }
+.fu-when-stack { display: grid; gap: 8px; }
+.fu-when { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.fu-days.input { width: 76px; padding: 5px 8px; }
+.fu-card { cursor: pointer; text-align: left; font: inherit; }
+.fu-card:hover { border-color: var(--accent); }
+.fu-date { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.fu-row { cursor: pointer; }
+.fu-expand { border: 0; background: none; padding: 0; cursor: pointer; font: inherit; text-align: left; }
+.fu-moved { font-size: 11px; font-weight: 400; color: var(--warn); }
+.fu-message { min-width: 240px; max-width: 380px; white-space: pre-wrap; word-break: break-word; }
+.table .fu-detail td { background: var(--surface-soft); cursor: default; }
+.fu-full { margin: 0 0 12px; white-space: pre-wrap; word-break: break-word; }
+.fu-quote { background: var(--line-soft); border-radius: var(--r); padding: 10px 12px; margin: 5px 0 12px; white-space: pre-wrap; word-break: break-word; }
+.fu-pages { margin-top: 12px; justify-content: flex-end; }
+.fu-accordion { border-top: 1px solid var(--line-soft); padding: 8px 0; margin-top: 4px; }
+.fu-accordion summary { cursor: pointer; font-weight: 500; }
+.fu-spinner { display: inline-block; width: 11px; height: 11px; margin-right: 4px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: fu-spin .7s linear infinite; }
+@keyframes fu-spin { to { transform: rotate(360deg); } }
+.fu-toast { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 60; margin: 0; box-shadow: 0 8px 24px rgba(24, 24, 27, .16); color: var(--ink); }
+
 /* ---------- mobile (authoritative — comes after every component rule) ---------- */
 
 @media (max-width: 820px) {

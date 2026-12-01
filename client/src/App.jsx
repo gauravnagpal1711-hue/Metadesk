@@ -10,12 +10,14 @@ import Facebook from './tabs/Facebook.jsx';
 import ReachUs from './tabs/ReachUs.jsx';
 import Flowchart from './tabs/Flowchart.jsx';
 import AppointmentMessages from './tabs/AppointmentMessages.jsx';
+import FollowUps from './tabs/FollowUps.jsx';
 import ReminderPopups from './components/ReminderPopups.jsx';
 
 const TABS = [
   { id: 'creative', label: 'Advertise your Brand', title: 'Advertise your Brand', sub: 'Brief, image prompts, and creative gallery' },
   { id: 'campaigns', label: 'Campaigns', title: 'Campaigns', sub: 'Live from Meta Marketing API · inline budget edit' },
   { id: 'leads', label: 'Leads', title: 'Leads', sub: 'Drag leads through the funnel · click for detail' },
+  { id: 'followups', label: 'Messages & Follow-ups', title: 'Messages & Follow-ups', sub: 'Stage templates, follow-up timing and drafts you send yourself' },
   { id: 'insights', label: 'Insights', title: 'Insights', sub: 'Pipeline conversion, velocity and lead sources' },
   { id: 'facebook', label: 'Facebook', title: 'Facebook', sub: 'OAuth connection, account and lead form mapping' },
   { id: 'apptmsgs', label: 'Appointment messages', title: 'Appointment messages', sub: 'Auto WhatsApp confirmation + day-before reminder' },
@@ -37,6 +39,7 @@ const ICONS = {
   more: <><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></>,
   facebook: <><path d="M14 8.5h2.5V5H14a3.5 3.5 0 0 0-3.5 3.5V11H8v3.5h2.5V21H14v-6.5h2.4l.6-3.5H14V8.8c0-.2.1-.3.3-.3z" /></>,
   apptmsgs: <><rect x="3.5" y="5" width="17" height="15" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4" /></>,
+  followups: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3.5 7l8.5 6 8.5-6" /></>,
   connect: <><path d="M4 20l1.2-4.1A8 8 0 1 1 8.2 19z" /><path d="M9 9.5c.3 2.4 2.6 4.7 5.5 5.5l1.3-1.3-2-1-1 .8c-.9-.4-1.7-1.2-2.1-2.1l.8-1-1-2z" /></>,
   flowchart: <><rect x="3.5" y="4" width="7" height="5" rx="1.2" /><rect x="13.5" y="15" width="7" height="5" rx="1.2" /><path d="M7 9v3.5a2 2 0 0 0 2 2h4.5" /></>,
   reachus: <><path d="M21 4L10.5 14.5" /><path d="M21 4l-6.5 17-4-6.5L4 10.5z" /></>,
@@ -69,7 +72,8 @@ export default function App() {
   const [authed, setAuthed] = useState(null);
   // Landing tab is decided once, after the Facebook status loads:
   // not connected -> Facebook (connect it), connected -> Insights.
-  const [tab, setTab] = useState(null);
+  // Opening /messages goes straight to Messages & Follow-ups.
+  const [tab, setTab] = useState(() => (window.location.pathname === '/messages' ? 'followups' : null));
   const [moreOpen, setMoreOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [openLeadId, setOpenLeadId] = useState(null);
@@ -118,6 +122,14 @@ export default function App() {
     const t = setInterval(() => refreshConnections().catch(() => {}), 30000);
     return () => clearInterval(t);
   }, [authed, refreshCampaigns, refreshConnections]);
+
+  // Keep the address bar in step, so a refresh or bookmark on /messages works.
+  useEffect(() => {
+    if (!tab) return;
+    const { pathname, search } = window.location;
+    if (tab === 'followups' && pathname !== '/messages') window.history.replaceState(null, '', `/messages${search}`);
+    else if (tab !== 'followups' && pathname === '/messages') window.history.replaceState(null, '', `/${search}`);
+  }, [tab]);
 
   const onBoardLoaded = useCallback((leads) => {
     setLeadCount(leads.length);
@@ -300,6 +312,7 @@ export default function App() {
               onLeadOpened={() => setOpenLeadId(null)}
             />
           )}
+          {tab === 'followups' && <FollowUps />}
           {tab === 'insights' && <Insights campaigns={campaigns} syncSignal={syncSignal} />}
           {tab === 'facebook' && <Facebook onConnectionChange={refreshConnections} onNavigate={setTab} />}
           {tab === 'connect' && <Connect onConnectionChange={refreshConnections} />}

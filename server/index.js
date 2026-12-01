@@ -24,6 +24,9 @@ import { loadConnection, connConfigured, listCampaigns, listLeadForms, fetchForm
 import { startAllWebSessions } from './services/whatsappWeb.js';
 import { pairedWebUserIds } from './services/waConnection.js';
 import { eventStream } from './services/events.js';
+import { messagesRouter } from './routes/messages.js';
+import { startScheduler } from './services/followUpScheduler.js';
+import { applyFollowUpMigration } from './migrations/applyFollowUp.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -63,6 +66,7 @@ app.use('/api/leads', leadsRouter);
 app.use('/api/whatsapp', whatsappRouter);
 app.use('/api/reach-us', reachUsRouter);
 app.use('/api/appointment-messages', appointmentMessagesRouter);
+app.use('/api/messages', messagesRouter);
 
 // Serve the built React app for every non-API route.
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
@@ -170,7 +174,16 @@ export { app };
 
 if (process.env.ADS_DESK_NO_BOOT !== '1') initDb()
   .then(async () => {
-    app.listen(PORT, () => console.log(`Meta Ads Manager listening on ${PORT}`));
+    // A failed follow-up migration is logged and leaves the rest of the app running.
+    const followUpsReady = await applyFollowUpMigration().then(
+      () => true,
+      (e) => { console.error('Follow-up migration failed:', e.message); return false; }
+    );
+
+    app.listen(PORT, () => {
+      console.log(`Meta Ads Manager listening on ${PORT}`);
+      if (followUpsReady) startScheduler();
+    });
 
     // Per-tenant: syncEverything() loops users with a connected Meta account and
     // no-ops for those without, so a connection made later starts syncing on its own.
