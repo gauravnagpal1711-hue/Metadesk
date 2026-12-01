@@ -26,7 +26,7 @@ function dayLabel(iso) {
  * `draft` is the draft-queue row; `onPatch(changes)` saves changes to it and
  * resolves true on success.
  */
-export default function ConversationDialog({ draft, onPatch, onRewrite, onClose }) {
+export default function ConversationDialog({ draft, onPatch, onRewrite, onSend, onClose }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [text, setText] = useState(draft.draft_message);
@@ -36,6 +36,8 @@ export default function ConversationDialog({ draft, onPatch, onRewrite, onClose 
   const [copied, setCopied] = useState(false);
   const [rewriting, setRewriting] = useState(false);
   const [confirmRewrite, setConfirmRewrite] = useState(false); // edits would be lost: ask once
+  const [confirmSend, setConfirmSend] = useState(false);       // it reaches a real customer: ask once
+  const [sending, setSending] = useState(false);
   const bodyRef = useRef(null);
   const stick = useRef(true); // follow the newest message unless the reader scrolled up
   const latest = useRef(0);
@@ -110,6 +112,22 @@ export default function ConversationDialog({ draft, onPatch, onRewrite, onClose 
       setText(r.draft_message);
       setSaved(r.draft_message);
       setStatus(r.status);
+    }
+  }
+
+  /** First click asks who it is going to; the second click sends the text as it is in the box now. */
+  async function send() {
+    if (!confirmSend) { setConfirmSend(true); return; }
+    setConfirmSend(false);
+    setSending(true);
+    setError('');
+    try {
+      await onSend(text);
+      onClose();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSending(false);
     }
   }
 
@@ -208,11 +226,11 @@ export default function ConversationDialog({ draft, onPatch, onRewrite, onClose 
           </div>
 
           <div className="fu-convo-foot">
-            <label className="mono-label" htmlFor="convo-draft">Draft — not sent yet. Copy it, then send it from WhatsApp.</label>
+            <label className="mono-label" htmlFor="convo-draft">Draft — not sent yet. Read the chat, edit if you like, then send it here or copy it.</label>
             <textarea id="convo-draft" className="textarea" value={text} onChange={(e) => setText(e.target.value)} />
             {error && data && <div className="notice bad" style={{ margin: '8px 0 0' }}>{error}</div>}
             <div className="fu-chips" style={{ marginTop: 8 }}>
-              <button className="btn primary sm" onClick={copy} disabled={!text.trim()}>{copied ? '✅ Copied' : '📋 Copy draft'}</button>
+              <button className="btn sm" onClick={copy} disabled={!text.trim()}>{copied ? '✅ Copied' : '📋 Copy draft'}</button>
               {dirty && <button className="btn sm" onClick={saveText} disabled={busy || rewriting || !text.trim()}>Save changes</button>}
               {(status === 'pending' || status === 'reviewed') && (
                 <button
@@ -226,7 +244,18 @@ export default function ConversationDialog({ draft, onPatch, onRewrite, onClose 
                 </button>
               )}
               <span style={{ marginLeft: 'auto' }} />
-              <button className="btn sm" onClick={() => finish('sent')} disabled={busy || !text.trim() || status === 'sent'}>✅ Mark as sent</button>
+              {(status === 'pending' || status === 'reviewed') && (
+                <button
+                  className="btn primary sm"
+                  onClick={send}
+                  onBlur={() => setConfirmSend(false)}
+                  disabled={busy || rewriting || sending || !text.trim() || !draft.lead_phone}
+                  title={draft.lead_phone ? 'Send this message to the lead on WhatsApp now' : 'This lead has no phone number'}
+                >
+                  {sending ? 'Sending…' : confirmSend ? `Click again to send to ${draft.lead_phone}` : '📤 Send on WhatsApp'}
+                </button>
+              )}
+              <button className="btn sm" onClick={() => finish('sent')} disabled={busy || sending || !text.trim() || status === 'sent'} title="Use this if you already sent it yourself from WhatsApp">✅ Mark as sent</button>
               <button className="btn ghost sm" onClick={() => finish('skipped')} disabled={busy || status === 'skipped'}>⏭️ Skip</button>
             </div>
           </div>

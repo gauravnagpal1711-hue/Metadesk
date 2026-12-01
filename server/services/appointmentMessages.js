@@ -108,7 +108,7 @@ export function renderTemplate(template, lead, settings) {
 /* ---------- sending ---------- */
 
 /** Sends a plain WhatsApp text to a lead (Cloud first, then paired Web), records it like an app-sent message. */
-async function sendLeadText(userId, lead, body) {
+export async function sendLeadText(userId, lead, body) {
   const wa = await loadWaConnection(userId);
   const transports = [];
   if (cloudConfigured(wa.cloud)) transports.push(['Cloud API', () => sendText(wa.cloud, lead.phone, body)]);

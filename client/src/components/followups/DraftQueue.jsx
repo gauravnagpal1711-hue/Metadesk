@@ -105,6 +105,17 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
     }
   }
 
+  /** Sends the reviewed draft on WhatsApp now. Throws with the reason if it could not be sent. */
+  async function sendDraft(id, message) {
+    const r = await api.post(`/messages/drafts/${id}/send`, { message });
+    setData((d) => ({
+      ...d,
+      drafts: d.drafts.map((row) => (row.id === id ? { ...row, draft_message: r.draft_message, status: 'sent' } : row))
+    }));
+    notify(`Sent on WhatsApp${r.sent_via ? ` (${r.sent_via})` : ''}${r.warning ? `. ${r.warning}` : ''}`, r.warning ? 'bad' : 'good');
+    return r;
+  }
+
   async function saveEdit(row) {
     const changes = { draft_message: editing.text };
     if (row.status === 'pending') changes.status = 'reviewed';
@@ -296,6 +307,7 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
           draft={convo}
           onPatch={(changes) => patchDraft(convo.id, changes)}
           onRewrite={() => rewriteDraft(convo.id)}
+          onSend={(message) => sendDraft(convo.id, message)}
           onClose={() => setConvo(null)}
         />
       )}

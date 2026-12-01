@@ -6,6 +6,7 @@
 import express from 'express';
 import { q, pool } from '../db.js';
 import { analyzeCampaignChats, aiConfigured, APPOINTMENT_KINDS } from '../services/followUpAIService.js';
+import { sendLeadText } from '../services/appointmentMessages.js';
 import {
   ensureDefaultSettings, runForUser, followUpsEnabled, setFollowUpsEnabled, regenerateDraft
 } from '../services/followUpScheduler.js';
@@ -380,6 +381,58 @@ messagesRouter.post('/drafts/:id/regenerate', handle(async (req, res) => {
   const id = toId(req.params.id);
   if (!id) throw bad('Draft not found.', 404);
   res.json({ success: true, ...(await regenerateDraft(req.user.id, id)) });
+}));
+
+const sending = new Set(); // draft ids being sent right now, so a double click cannot send twice
+
+/**
+ * Sends a reviewed draft to the lead on WhatsApp (the connected Cloud API or
+ * paired WhatsApp Web, exactly as the Leads chat does), then marks it sent. It
+ * sends the text in the request body when given, so the operator's last edits go
+ * out and are the ones recorded. Only one click sends; nothing here is automatic.
+ */
+messagesRouter.post('/drafts/:id/send', handle(async (req, res) => {
+  const id = toId(req.params.id);
+  if (!id) throw bad('Draft not found.', 404);
+  const uid = req.user.id;
+  const { rows } = await q(
+    `SELECT d.id, d.lead_id, d.status, d.draft_message, l.id AS lid, l.phone
+     FROM follow_up_drafts d LEFT JOIN leads l ON l.id = d.lead_id AND l.user_id = d.user_id
+     WHERE d.id = $1 AND d.user_id = $2`,
+    [id, uid]
+  );
+  const draft = rows[0];
+  if (!draft) throw bad('Draft not found.', 404);
+  if (!['pending', 'reviewed'].includes(draft.status)) throw bad(`This draft is already marked ${draft.status}.`, 409);
+  if (!draft.lid || !draft.phone) throw bad('This lead has no phone number to send to.');
+  const message = req.body?.message === undefined ? draft.draft_message : text(req.body.message, 4000);
+  if (!message) throw bad('The message cannot be empty.');
+  if (sending.has(id)) throw bad('This draft is already being sent.', 409);
+
+  sending.add(id);
+  try {
+    let via;
+    try {
+      via = await sendLeadText(uid, { id: draft.lid, phone: draft.phone }, message);
+    } catch (e) {
+      throw bad(`Could not send on WhatsApp. ${e.message}`, 502);
+    }
+    let warning;
+    try {
+      await q(
+        `UPDATE follow_up_drafts SET status = 'sent', sent_at = now(), draft_message = $3, updated_at = now()
+         WHERE id = $1 AND user_id = $2`,
+        [id, uid, message]
+      );
+    } catch (e) {
+      // The message is already out; never answer with an error that invites a second send.
+      console.error(`Draft ${id} was sent but could not be marked sent:`, e.message);
+      warning = 'It was sent, but the draft could not be marked as sent.';
+    }
+    res.json({ success: true, sent_via: via, status: 'sent', draft_message: message, ...(warning ? { warning } : {}) });
+  } finally {
+    sending.delete(id);
+  }
 }));
 
 messagesRouter.patch('/drafts/:id', handle(async (req, res) => {
