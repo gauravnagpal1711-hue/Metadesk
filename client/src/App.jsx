@@ -51,6 +51,20 @@ function Icon({ name, size = 22 }) {
   );
 }
 
+// Connected Facebook user's DP; falls back to initials if the picture can't load.
+function Avatar({ name, fbUserId, size = 30 }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [fbUserId]);
+  const initials = (name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
+  return (
+    <span className="avatar" style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }} title={name || undefined}>
+      {!failed ? (
+        <img src={`/api/facebook/picture?u=${encodeURIComponent(fbUserId || '')}`} alt={name || 'Facebook profile'} onError={() => setFailed(true)} />
+      ) : initials}
+    </span>
+  );
+}
+
 export default function App() {
   const [authed, setAuthed] = useState(null);
   // Landing tab is decided once, after the Facebook status loads:
@@ -65,6 +79,7 @@ export default function App() {
   const [campaignsConn, setCampaignsConn] = useState({ connected: false });
   const [fbConnected, setFbConnected] = useState(false);
   const [waConnected, setWaConnected] = useState(false);
+  const [fbUser, setFbUser] = useState({ name: '', id: '' });
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const [syncing, setSyncing] = useState(false);
   const [syncSignal, setSyncSignal] = useState(0);
@@ -91,6 +106,7 @@ export default function App() {
     ]);
     const fbOk = !!fb.connection?.hasToken;
     setFbConnected(fbOk);
+    setFbUser({ name: fb.connection?.name || '', id: fb.connection?.fbUserId || '' });
     setWaConnected(wa.web?.status === 'connected' || !!wa.cloud?.connected);
     setTab((t) => t ?? (fbOk ? 'insights' : 'facebook'));
   }, []);
@@ -187,6 +203,15 @@ export default function App() {
         </nav>
 
         <div className="sidebar-foot">
+          {fbConnected && (
+            <div className="user-row">
+              <Avatar name={fbUser.name} fbUserId={fbUser.id} size={34} />
+              <div style={{ minWidth: 0 }}>
+                <div className="user-name">{fbUser.name || 'Facebook user'}</div>
+                <div className="user-sub">Facebook connected</div>
+              </div>
+            </div>
+          )}
           <div className="mono-label">Last sync</div>
           <div className="sync-row">
             <span className="sync-dot" />
@@ -234,6 +259,7 @@ export default function App() {
               <span className="dot" />
               {fbConnected ? 'Connected' : 'Not connected'}
             </span>
+            {fbConnected && <Avatar name={fbUser.name} fbUserId={fbUser.id} size={32} />}
           </div>
         </header>
 
@@ -308,6 +334,15 @@ export default function App() {
           <div className="more-scrim" onClick={() => setMoreOpen(false)} />
           <div className="more-sheet" role="dialog" aria-label="More">
             <div className="sheet-grab" />
+            {fbConnected && (
+              <div className="user-row sheet-user">
+                <Avatar name={fbUser.name} fbUserId={fbUser.id} size={44} />
+                <div style={{ minWidth: 0 }}>
+                  <div className="user-name">{fbUser.name || 'Facebook user'}</div>
+                  <div className="user-sub">Facebook connected</div>
+                </div>
+              </div>
+            )}
             <div className="more-grid">
               {moreTabs.map((t) => (
                 <button key={t.id} className={`more-item ${tab === t.id ? 'on' : ''}`} onClick={() => goTab(t.id)}>

@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { prepareOutgoingMedia } from './media.js';
 
 const SESSION_ROOT = process.env.WA_SESSION_DIR || '/data/wa-session';
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024;
@@ -295,7 +296,7 @@ export async function startWeb(userId, { phoneNumber } = {}) {
   }
 
   const makeWASocket = baileys.default || baileys.makeWASocket;
-  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } = baileys;
+  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage, makeCacheableSignalKeyStore } = baileys;
   downloadMediaMessageFn = downloadMediaMessage;
 
   let sock;
@@ -303,7 +304,10 @@ export async function startWeb(userId, { phoneNumber } = {}) {
     fs.mkdirSync(sessionDir(userId), { recursive: true });
     const { state: authState, saveCreds } = await useMultiFileAuthState(sessionDir(userId));
     const { version } = await fetchLatestBaileysVersion();
-    sock = makeWASocket({ version, auth: authState, printQRInTerminal: false, syncFullHistory: true });
+    // Encryption keys are read on every send and receive; cache them in memory
+    // instead of going to the session files on the volume each time.
+    const auth = { creds: authState.creds, keys: makeCacheableSignalKeyStore(authState.keys) };
+    sock = makeWASocket({ version, auth, printQRInTerminal: false, syncFullHistory: true });
     s.sock = sock;
     s.status = 'pairing';
     sock.ev.on('creds.update', saveCreds);
@@ -317,6 +321,9 @@ export async function startWeb(userId, { phoneNumber } = {}) {
 
   sock.ev.on('connection.update', async (update) => {
     const { connection, lastDisconnect, qr } = update;
+    // A socket that was already replaced must not touch shared state — its late
+    // 'close' would mark the healthy new socket as "not connected".
+    if (s.sock && s.sock !== sock) return;
     if (qr) {
       // Alternative to scanning a QR — WhatsApp's own "Link with phone number" flow.
       // The code can only be requested once the socket is actually open, which is
@@ -342,6 +349,7 @@ export async function startWeb(userId, { phoneNumber } = {}) {
     }
     if (connection === 'open') {
       s.status = 'connected';
+      s.error = null;
       s.qr = null;
       s.pairingCode = null;
       s.me = sock.user?.id?.split(':')[0] || null;
@@ -353,9 +361,19 @@ export async function startWeb(userId, { phoneNumber } = {}) {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       s.status = loggedOut ? 'disconnected' : 'error';
-      s.error = loggedOut ? null : 'Connection dropped. Reconnect to continue.';
+      const reason = lastDisconnect?.error?.message || 'unknown';
+      console.error(`WhatsApp Web closed for user ${userId}: code=${code} reason=${reason}`);
+      const qrExpired = /QR refs attempts ended/i.test(reason);
+      s.error = loggedOut ? null
+        : qrExpired ? 'The QR code expired before it was scanned. Click "Show QR code" for a fresh one.'
+        : `Connection dropped (code ${code ?? '?'}: ${reason}). Reconnect to continue.`;
+      if (qrExpired) s.qr = null;
       s.sock = null;
-      if (!loggedOut) setTimeout(() => startWeb(userId).catch(() => {}), 5000);
+      // 440 = another session took over this link. Auto-reconnecting would just
+      // kick that session back out, so the two would fight forever.
+      const replaced = code === DisconnectReason.connectionReplaced;
+      if (replaced) s.error = 'This WhatsApp link is open somewhere else (another server or a local copy of the app). Close it, then click Reconnect.';
+      if (!loggedOut && !replaced) setTimeout(() => startWeb(userId).catch(() => {}), 5000);
     }
   });
 
@@ -474,10 +492,7 @@ export async function sendWebMedia(userId, phone, { mediaData, mimeType, caption
   const s = sessions.get(userId);
   if (!s || s.status !== 'connected' || !s.sock) throw new Error('WhatsApp Web is not connected.');
   const jid = `${String(phone).replace(/\D/g, '')}@s.whatsapp.net`;
-  const match = /^data:([^;]+);base64,(.*)$/.exec(mediaData || '');
-  if (!match) throw new Error('mediaData must be a base64 data URL.');
-  const mimetype = mimeType || match[1];
-  const buffer = Buffer.from(match[2], 'base64');
+  const { buffer, mimetype } = prepareOutgoingMedia(mediaData, mimeType);
 
   let payload;
   if (mimetype.startsWith('image/')) payload = { image: buffer, caption, mimetype };

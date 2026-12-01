@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, when } from '../api.js';
+import { subscribeLive, throttled } from '../lib/liveEvents.js';
+import { subscribeOutbox, getOutbox, onMessageSent, queueMessage, retryMessage, discardMessage } from '../lib/outbox.js';
 import { bucketOf, shortDateTime, toDatetimeLocal } from '../lib/dateBuckets.js';
 import MessageTemplates from './MessageTemplates.jsx';
 import LostReasonPicker from './LostReasonPicker.jsx';
@@ -106,13 +108,14 @@ function RichText({ text }) {
   return <span className="wa-text">{richNodes(text)}</span>;
 }
 
-function MessageMedia({ mime, data }) {
-  if (!mime || !data) return null;
-  if (mime.startsWith('image/')) return <img src={data} alt="" style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
-  if (mime.startsWith('video/')) return <video src={data} controls style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
-  if (mime.startsWith('audio/')) return <audio src={data} controls style={{ width: '100%', marginBottom: 6 }} />;
+/** `src` is the message's media URL (or a local data URL while still sending). */
+function MessageMedia({ mime, src }) {
+  if (!mime || !src) return null;
+  if (mime.startsWith('image/')) return <img src={src} alt="" loading="lazy" decoding="async" className="wa-media-img" style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
+  if (mime.startsWith('video/')) return <video src={src} controls preload="metadata" style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBottom: 6 }} />;
+  if (mime.startsWith('audio/')) return <audio src={src} controls preload="metadata" style={{ width: '100%', marginBottom: 6 }} />;
   return (
-    <a href={data} download className="btn sm" style={{ display: 'inline-block', marginBottom: 6 }}>
+    <a href={src} download className="btn sm" style={{ display: 'inline-block', marginBottom: 6 }}>
       Download file
     </a>
   );
@@ -176,7 +179,30 @@ function AdCard({ ad }) {
   );
 }
 
-export default function LeadDrawer({ leadId, stages, onClose }) {
+/** A message still on its way (or one that failed), shown at the end of the chat. */
+function PendingBubble({ item }) {
+  const { payload, status } = item;
+  return (
+    <div className={`wa-bubble out pending ${status}`}>
+      {item.quoted && <div className="wa-quote">{item.quoted}</div>}
+      <MessageMedia mime={payload.mediaMime} src={payload.mediaData} />
+      {payload.body && <RichText text={payload.body} />}
+      <span className="wa-meta">
+        {new Date(item.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        <span className="wa-tick" title={status === 'failed' ? 'Not sent' : 'Sending'}>{status === 'failed' ? ' ⚠' : ' 🕓'}</span>
+      </span>
+      {status === 'failed' && (
+        <div className="wa-send-failed">
+          <span>Not sent. {item.error}</span>
+          <button className="btn sm" onClick={() => retryMessage(item.tempId)}>Retry</button>
+          <button className="btn ghost sm" onClick={() => discardMessage(item.tempId)}>Discard</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function LeadDrawer({ leadId, preview, stages, onClose }) {
   const [data, setData] = useState(null);
   const [view, setView] = useState('chat');
   const [draft, setDraft] = useState('');
@@ -186,8 +212,8 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
-  const [sending, setSending] = useState(false);
-  const sendingRef = useRef(false);
+  const sendLockRef = useRef(false);
+  const outbox = useSyncExternalStore(subscribeOutbox, getOutbox);
   const [customRows, setCustomRows] = useState([]);
   const [pendingStage, setPendingStage] = useState(null); // { stageId, needsAppointment, needsFollowup, needsLostReason, ... }
   const [copiedPhone, setCopiedPhone] = useState(false);
@@ -218,11 +244,42 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
   const recordChunksRef = useRef([]);
   const recordTimerRef = useRef(null);
 
+  // Refreshes can overlap (live events, sends); never let an older response
+  // overwrite a newer one.
+  const loadSeqRef = useRef(0);
+  const minSeqRef = useRef(0);
   const load = useCallback(async () => {
-    setData(await api.get(`/leads/${leadId}`));
+    const seq = ++loadSeqRef.current;
+    const fresh = await api.get(`/leads/${leadId}`);
+    if (seq < minSeqRef.current) return;
+    minSeqRef.current = seq;
+    setData(fresh);
   }, [leadId]);
 
-  useEffect(() => { load().catch((e) => setError(e.message)); }, [load]);
+  useEffect(() => { setError(''); load().catch((e) => setError(e.message)); }, [load]);
+
+  // New messages, ticks and reactions show up as they happen. The slow poll is
+  // only a safety net in case the live connection is blocked somewhere.
+  useEffect(() => {
+    const quietLoad = () => load().catch(() => {});
+    const refresh = throttled(quietLoad, 150);
+    const off = subscribeLive((ev) => {
+      if (ev.leadId == null || Number(ev.leadId) === Number(leadId)) refresh();
+    });
+    const poll = setInterval(() => { if (!document.hidden) quietLoad(); }, 20000);
+    return () => { off(); refresh.cancel(); clearInterval(poll); };
+  }, [leadId, load]);
+
+  // A queued message was accepted: show the saved copy straight away.
+  useEffect(() => onMessageSent((sentLeadId, row) => {
+    if (sentLeadId !== Number(leadId)) return;
+    minSeqRef.current = loadSeqRef.current + 1; // anything already in flight predates it
+    setData((d) => {
+      if (!d || Number(d.lead.id) !== sentLeadId || d.messages.some((m) => m.id === row.id)) return d;
+      return { ...d, lead: { ...d.lead, last_contacted_at: row.created_at }, messages: [...d.messages, row] };
+    });
+    load().catch(() => {});
+  }), [leadId, load]);
 
   // Reply suggestions belong to one lead's thread — drop them when switching leads.
   useEffect(() => { setSuggestions([]); }, [leadId]);
@@ -235,9 +292,26 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
     }
   }, [data, view, leadId]);
 
-  useEffect(() => {
-    if (view === 'chat') endRef.current?.scrollIntoView({ block: 'end' });
-  }, [data, view]);
+  // Follow the newest message, but don't yank someone who has scrolled up to read.
+  const atBottomRef = useRef(true);
+  const loadedId = data?.lead?.id;
+  const lastMessageId = data?.messages?.[data.messages.length - 1]?.id;
+  const pendingState = outbox.filter((p) => p.leadId === Number(leadId)).map((p) => p.status).join();
+  const lastScrollTopRef = useRef(0);
+  const keepAtBottom = () => {
+    if (view === 'chat' && atBottomRef.current) endRef.current?.scrollIntoView({ block: 'end' });
+  };
+  // Only an upward scroll un-pins: content growing underneath (images arriving)
+  // also leaves a gap, and that must not count.
+  function onBodyScroll(e) {
+    const el = e.currentTarget;
+    if (view !== 'chat') return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) atBottomRef.current = true;
+    else if (el.scrollTop < lastScrollTopRef.current) atBottomRef.current = false;
+    lastScrollTopRef.current = el.scrollTop;
+  }
+  useLayoutEffect(() => { atBottomRef.current = true; lastScrollTopRef.current = 0; keepAtBottom(); }, [loadedId, view]);
+  useLayoutEffect(() => { keepAtBottom(); }, [lastMessageId, pendingState]);
 
   // Re-seed the custom-fields editor only when a different lead's data first
   // arrives, not on every reload — otherwise an in-progress edit would be
@@ -306,8 +380,39 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
     };
   }, [leadId]);
 
-  if (!data) return null;
+  // Open the drawer immediately with what the board already knows.
+  if (!data || Number(data.lead.id) !== Number(leadId)) {
+    return (
+      <>
+        <div className="scrim" onClick={onClose} />
+        <aside className="drawer" role="dialog" aria-label={preview?.full_name || 'Lead'} aria-busy={!error}>
+          <div className="drawer-head">
+            <div className="top">
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <h2>{preview?.full_name || (preview ? 'Unnamed lead' : 'Lead')}</h2>
+                <div className="meta">{preview?.phone || ' '}</div>
+              </div>
+              <button className="close" onClick={onClose} aria-label="Close">×</button>
+            </div>
+          </div>
+          <div className="drawer-body wa-chat">
+            {error
+              ? <div className="notice bad">{error}</div>
+              : <div className="empty">Loading conversation…</div>}
+          </div>
+        </aside>
+      </>
+    );
+  }
   const { lead, messages, remarks, activity, tasks = [] } = data;
+  const pending = outbox.filter((p) => p.leadId === Number(leadId));
+  // WhatsApp can echo a message back before the send request returns; don't show
+  // it twice while its placeholder is still up.
+  const sendingNow = pending.filter((p) => p.status === 'sending');
+  const shownMessages = !sendingNow.length ? messages : messages.filter((m) => !sendingNow.some((p) =>
+    m.direction === 'out' && m.id > p.afterId &&
+    (m.body || '') === (p.payload.body || '') && !!m.has_media === !!p.payload.mediaData));
+  const mediaUrl = (m) => (m.has_media ? `/api/leads/${m.lead_id}/messages/${m.id}/media` : null);
   const stage = stages.find((s) => s.id === lead.stage_id);
   const openTasks = tasks.filter((t) => !t.done);
   const daysInStage = lead.stage_changed_at
@@ -338,42 +443,41 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
     }))
   ].sort((a, b) => new Date(b.ts) - new Date(a.ts));
 
-  async function send() {
-    if (!draft.trim() && attachments.length === 0) return;
-    if (sendingRef.current) return; // state is async; a fast double-Enter would slip through
-    sendingRef.current = true;
-    setSending(true);
+  /** Put a message in the chat now; delivery carries on in the background. */
+  function enqueue(payload, quoted) {
+    atBottomRef.current = true;
+    queueMessage(leadId, payload, {
+      quoted: quoted ? quoted.body || '(message)' : null,
+      afterId: messages.reduce((max, m) => Math.max(max, m.id), 0)
+    });
+  }
+
+  function send() {
+    const text = draft.trim();
+    if (!text && attachments.length === 0) return;
+    if (sendLockRef.current) return; // state is async; a fast double-Enter would slip through
+    sendLockRef.current = true;
+    setTimeout(() => { sendLockRef.current = false; }, 0);
     setError('');
     const replyToId = replyTarget?.id;
-    try {
-      if (attachments.length === 0) {
-        await api.post(`/leads/${leadId}/messages`, { body: draft.trim() || undefined, replyToId });
-      } else {
-        // One WhatsApp message per file; the typed text — and the quote, if
-        // any — rides along on the first one.
-        for (let i = 0; i < attachments.length; i++) {
-          const a = attachments[i];
-          await api.post(`/leads/${leadId}/messages`, {
-            body: i === 0 && draft.trim() ? draft.trim() : undefined,
-            mediaData: a.dataUrl,
-            mediaMime: a.mime,
-            fileName: a.name,
-            replyToId: i === 0 ? replyToId : undefined
-          });
-        }
-      }
-      setDraft('');
-      setAttachments([]);
-      setSuggestions([]);
-      setReplyTarget(null);
-      if (fileRef.current) fileRef.current.value = '';
-      await load();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      sendingRef.current = false;
-      setSending(false);
+    if (attachments.length === 0) {
+      enqueue({ body: text, replyToId }, replyTarget);
+    } else {
+      // One WhatsApp message per file; the typed text — and the quote, if
+      // any — rides along on the first one.
+      attachments.forEach((a, i) => enqueue({
+        body: i === 0 && text ? text : undefined,
+        mediaData: a.dataUrl,
+        mediaMime: a.mime,
+        fileName: a.name,
+        replyToId: i === 0 ? replyToId : undefined
+      }, i === 0 ? replyTarget : null));
     }
+    setDraft('');
+    setAttachments([]);
+    setSuggestions([]);
+    setReplyTarget(null);
+    if (fileRef.current) fileRef.current.value = '';
   }
 
   function startReply(m) {
@@ -434,11 +538,7 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
     setForwardingTo(targetLead.id);
     setError('');
     try {
-      await api.post(`/leads/${targetLead.id}/messages`, {
-        body: forwardTarget.body || undefined,
-        mediaData: forwardTarget.media_data || undefined,
-        mediaMime: forwardTarget.media_mime || undefined
-      });
+      await api.post(`/leads/${targetLead.id}/messages`, { forwardMessageId: forwardTarget.id });
       setNotice(`Forwarded to ${targetLead.full_name || targetLead.phone}.`);
       setForwardTarget(null);
     } catch (e) {
@@ -485,24 +585,16 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
       if (!send_ || recordChunksRef.current.length === 0) return;
       const blob = new Blob(recordChunksRef.current, { type: rec.mimeType || 'audio/webm' });
       const reader = new FileReader();
-      reader.onload = async () => {
-        setSending(true);
+      reader.onload = () => {
         setError('');
-        try {
-          await api.post(`/leads/${leadId}/messages`, {
-            mediaData: reader.result,
-            mediaMime: rec.mimeType || 'audio/webm',
-            fileName: 'voice-message',
-            voice: true,
-            replyToId: replyTarget?.id
-          });
-          setReplyTarget(null);
-          await load();
-        } catch (e) {
-          setError(e.message);
-        } finally {
-          setSending(false);
-        }
+        enqueue({
+          mediaData: reader.result,
+          mediaMime: rec.mimeType || 'audio/webm',
+          fileName: 'voice-message',
+          voice: true,
+          replyToId: replyTarget?.id
+        }, replyTarget);
+        setReplyTarget(null);
       };
       reader.readAsDataURL(blob);
     };
@@ -911,7 +1003,13 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
           ))}
         </nav>
 
-        <div className={`drawer-body ${view === 'chat' ? 'wa-chat' : ''}`}>
+        <div
+          className={`drawer-body ${view === 'chat' ? 'wa-chat' : ''}`}
+          onScroll={onBodyScroll}
+          /* media gets its size only once it loads */
+          onLoadCapture={keepAtBottom}
+          onLoadedMetadataCapture={keepAtBottom}
+        >
           {error && <div className="notice bad">{error}</div>}
           {notice && <div className="notice good">{notice}</div>}
 
@@ -931,11 +1029,11 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
                 </div>
               )}
 
-              {messages.length === 0 ? (
+              {messages.length === 0 && pending.length === 0 ? (
                 <div className="empty"><h3>No messages yet</h3>Send the first WhatsApp message below.</div>
               ) : (
-                messages.map((m, i) => {
-                  const prev = messages[i - 1];
+                shownMessages.map((m, i) => {
+                  const prev = shownMessages[i - 1];
                   const showDay = !prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString();
                   return (
                     <div key={m.id}>
@@ -977,7 +1075,7 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
                           <div className="wa-quote">{m.meta.reply_to.body || '(message)'}</div>
                         )}
                         {m.meta?.ad_reply && <AdCard ad={m.meta.ad_reply} />}
-                        <MessageMedia mime={m.media_mime} data={m.media_data} />
+                        <MessageMedia mime={m.media_mime} src={mediaUrl(m)} />
                         {m.body && <RichText text={m.body} />}
                         {m.meta?.buttons?.length > 0 && (
                           <div className="wa-btns">
@@ -999,6 +1097,8 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
                   );
                 })
               )}
+              {/* wrapped like the saved ones, so a bubble doesn't shift once delivered */}
+              {pending.map((p) => <div key={p.tempId}><PendingBubble item={p} /></div>)}
               <div ref={endRef} />
             </>
           )}
@@ -1311,12 +1411,12 @@ export default function LeadDrawer({ leadId, stages, onClose }) {
                   style={{ flex: 1 }}
                 />
                 {!draft.trim() && attachments.length === 0 ? (
-                  <button className="wa-icon-btn wa-mic-btn" onClick={startRecording} disabled={sending} aria-label="Record voice message" title="Record voice message">
+                  <button className="wa-icon-btn wa-mic-btn" onClick={startRecording} aria-label="Record voice message" title="Record voice message">
                     🎤
                   </button>
                 ) : (
-                  <button className="wa-send" onClick={send} disabled={sending} aria-label="Send">
-                    {sending ? '…' : '➤'}
+                  <button className="wa-send" onClick={send} aria-label="Send">
+                    ➤
                   </button>
                 )}
               </div>

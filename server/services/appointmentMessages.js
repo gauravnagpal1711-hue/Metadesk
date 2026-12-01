@@ -14,6 +14,7 @@ import { q, getSetting, setSetting } from '../db.js';
 import { sendText, cloudConfigured } from './whatsappCloud.js';
 import { sendWebText, webStatus } from './whatsappWeb.js';
 import { loadWaConnection } from './waConnection.js';
+import { publish } from './events.js';
 
 export const SETTINGS_KEY = 'appointment_messages';
 
@@ -126,6 +127,7 @@ async function sendLeadText(userId, lead, body) {
           [lead.id, body, sent.id, userId]
         );
         await q('UPDATE leads SET last_contacted_at = now(), updated_at = now() WHERE id = $1 AND user_id = $2', [lead.id, userId]);
+        publish(userId, 'message', lead.id);
         return label;
       }
       failures.push(`${label}: no message id returned`);

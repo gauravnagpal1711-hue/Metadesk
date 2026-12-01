@@ -324,3 +324,9 @@ web_phone TEXT,
 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS wa_connections_phone_number_id_idx ON wa_connections(cloud_phone_number_id);
+
+-- Chat speed: every incoming/outgoing message is de-duplicated and ticked by its
+-- WhatsApp id, and every lead drawer / board card looks these up by lead.
+CREATE INDEX IF NOT EXISTS messages_wa_id_idx ON messages(user_id, wa_message_id);
+CREATE INDEX IF NOT EXISTS remarks_lead_idx ON remarks(lead_id);
+CREATE INDEX IF NOT EXISTS activity_lead_idx ON activity(lead_id, created_at);

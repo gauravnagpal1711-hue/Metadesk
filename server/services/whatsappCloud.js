@@ -4,6 +4,8 @@
  * Every call takes a `cfg` object: { phoneNumberId, token }. cfgFromEnv() keeps
  * the old WA_PHONE_NUMBER_ID / WA_TOKEN env vars working for the first user.
  */
+import { prepareOutgoingMedia } from './media.js';
+
 const VERSION = process.env.META_API_VERSION || 'v21.0';
 const MAX_MEDIA_BYTES = 15 * 1024 * 1024; // keep base64 rows in Postgres reasonable
 
@@ -81,10 +83,7 @@ const KIND_BY_MIME = (mime) => {
 /** mediaData is a base64 data URL. Uploads to Meta first, then sends by the returned media id. */
 export async function sendMedia(cfg, to, { mediaData, mimeType, caption, fileName, quoted }) {
   if (!cloudConfigured(cfg)) throw new Error('WhatsApp Cloud API is not connected.');
-  const match = /^data:([^;]+);base64,(.*)$/.exec(mediaData || '');
-  if (!match) throw new Error('mediaData must be a base64 data URL.');
-  const mimetype = mimeType || match[1];
-  const buffer = Buffer.from(match[2], 'base64');
+  const { buffer, mimetype } = prepareOutgoingMedia(mediaData, mimeType);
   const kind = KIND_BY_MIME(mimetype);
 
   const form = new FormData();

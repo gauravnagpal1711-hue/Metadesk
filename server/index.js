@@ -23,6 +23,7 @@ import { sendDueAppointmentReminders } from './services/appointmentMessages.js';
 import { loadConnection, connConfigured, listCampaigns, listLeadForms, fetchFormLeads, flattenLead, normalisePhone } from './services/meta.js';
 import { startAllWebSessions } from './services/whatsappWeb.js';
 import { pairedWebUserIds } from './services/waConnection.js';
+import { eventStream } from './services/events.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -52,6 +53,7 @@ app.use('/api/facebook', (req, res, next) => {
 }, facebookRouter);
 
 app.use('/api', requireAuth);
+app.get('/api/events', eventStream); // live chat updates
 app.use('/api/creatives', creativesRouter);
 app.use('/api/campaigns', campaignsRouter);
 app.use('/api/campaign-briefs', campaignBriefsRouter);

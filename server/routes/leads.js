@@ -8,6 +8,7 @@ import { loadWaConnection, webPairingAllowed } from '../services/waConnection.js
 import { attachPending } from './whatsapp.js';
 import { suggestReplies, chatProvider } from '../services/ai.js';
 import { onAppointmentSet } from '../services/appointmentMessages.js';
+import { publish } from '../services/events.js';
 
 export const leadsRouter = express.Router();
 
@@ -37,6 +38,16 @@ const LIST_SORT_COLUMNS = {
 };
 
 const asArray = (v) => (Array.isArray(v) ? v : v != null && v !== '' ? [v] : []);
+
+/** What the chat needs per message. media_data is deliberately left out — it's
+ *  base64 up to 15 MB a piece, served on demand by GET /:id/messages/:mid/media. */
+const MESSAGE_COLUMNS = `id, lead_id, direction, channel, body, wa_message_id, media_mime, meta, status, starred, created_at,
+  (media_data IS NOT NULL) AS has_media`;
+
+// A transport that just failed while the other one worked (e.g. Cloud API on an
+// unverified number) is tried last for a while, so each send doesn't wait on it.
+const TRANSPORT_COOLDOWN_MS = 10 * 60 * 1000;
+const transportFailedAt = new Map(); // `${userId}:${label}` -> timestamp
 
 /**
  * Turns the query string of GET /list and GET /export.csv into a parameterised
@@ -681,10 +692,13 @@ leadsRouter.get('/:id', async (req, res, next) => {
       [req.params.id, uid]
     );
     if (!rows.length) return res.status(404).json({ error: 'That lead no longer exists or is pending Meta verification.' });
-    const { rows: messages } = await q('SELECT * FROM messages WHERE lead_id=$1 AND user_id=$2 AND deleted_at IS NULL ORDER BY created_at ASC', [req.params.id, uid]);
-    const { rows: remarks } = await q('SELECT * FROM remarks WHERE lead_id=$1 AND user_id=$2 ORDER BY created_at DESC', [req.params.id, uid]);
-    const { rows: activity } = await q('SELECT * FROM activity WHERE lead_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT 50', [req.params.id, uid]);
-    const { rows: tasks } = await q('SELECT * FROM tasks WHERE lead_id=$1 AND user_id=$2 ORDER BY done ASC, due_at ASC NULLS LAST, created_at DESC', [req.params.id, uid]);
+    const args = [req.params.id, uid];
+    const [{ rows: messages }, { rows: remarks }, { rows: activity }, { rows: tasks }] = await Promise.all([
+      q(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE lead_id=$1 AND user_id=$2 AND deleted_at IS NULL ORDER BY created_at ASC`, args),
+      q('SELECT * FROM remarks WHERE lead_id=$1 AND user_id=$2 ORDER BY created_at DESC', args),
+      q('SELECT * FROM activity WHERE lead_id=$1 AND user_id=$2 ORDER BY created_at DESC LIMIT 50', args),
+      q('SELECT * FROM tasks WHERE lead_id=$1 AND user_id=$2 ORDER BY done ASC, due_at ASC NULLS LAST, created_at DESC', args)
+    ]);
     const lastRead = rows[0].wa_last_read_at ? new Date(rows[0].wa_last_read_at) : null;
     const unread_count = messages.filter(
       (m) => m.direction === 'in' && m.channel === 'whatsapp' && (!lastRead || new Date(m.created_at) > lastRead)
@@ -1097,7 +1111,21 @@ leadsRouter.delete('/:leadId/remarks/:remarkId', async (req, res, next) => {
 leadsRouter.post('/:id/messages', async (req, res, next) => {
   try {
     const uid = req.user.id;
-    const { body, mediaData, mediaMime, fileName, replyToId, voice } = req.body || {};
+    const { fileName, replyToId, voice, forwardMessageId } = req.body || {};
+    let { body, mediaData, mediaMime } = req.body || {};
+
+    // Forwarding copies the stored message server-side, so the browser never has
+    // to download and re-upload its media. Scoped to this user's own messages.
+    if (forwardMessageId) {
+      const { rows: src } = await q(
+        'SELECT body, media_data, media_mime FROM messages WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL',
+        [forwardMessageId, uid]
+      );
+      if (!src.length) return res.status(404).json({ error: 'That message no longer exists.' });
+      body = src[0].body || undefined;
+      mediaData = src[0].media_data || undefined;
+      mediaMime = src[0].media_mime || undefined;
+    }
     if (!body && !mediaData) return res.status(400).json({ error: 'Empty message.' });
     const { rows: lead } = await q('SELECT * FROM leads WHERE id=$1 AND user_id=$2', [req.params.id, uid]);
     if (!lead.length) return res.status(404).json({ error: 'Lead not found.' });
@@ -1137,17 +1165,32 @@ leadsRouter.post('/:id/messages', async (req, res, next) => {
       transports.push(['WhatsApp Web', () => (mediaData ? sendWebMedia(uid, phone, opts) : sendWebText(uid, phone, body, { quoted }))]);
     }
 
+    const coolingDown = ([label]) => Date.now() - (transportFailedAt.get(`${uid}:${label}`) || 0) < TRANSPORT_COOLDOWN_MS;
+    transports.sort((a, b) => coolingDown(a) - coolingDown(b)); // stable: otherwise Cloud first
+
     let waMessageId = null;
     let sentVia = null;
     const failures = [];
+    const failed = [];
     for (const [label, run] of transports) {
       try {
-        const sent = await run();
+        const sent = await Promise.race([
+          run(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timed out after 25s')), 25000))
+        ]);
         if (sent?.id) { waMessageId = sent.id; sentVia = label; break; }
         failures.push(`${label}: no message id returned`);
       } catch (e) {
         failures.push(`${label}: ${e.message}`);
       }
+      failed.push(label);
+    }
+
+    // Only blame a transport when another one then delivered the same message.
+    if (sentVia) {
+      transportFailedAt.delete(`${uid}:${sentVia}`);
+      for (const label of failed) transportFailedAt.set(`${uid}:${label}`, Date.now());
+      if (failed.length) console.warn(`WhatsApp sent via ${sentVia} after: ${failures.join(' | ')}`);
     }
 
     if (!waMessageId) {
@@ -1160,15 +1203,17 @@ leadsRouter.post('/:id/messages', async (req, res, next) => {
     let { rows } = await q(
       `INSERT INTO messages (lead_id, direction, channel, body, wa_message_id, media_data, media_mime, meta, user_id)
        SELECT $1::int,$2::text,$3::text,$4::text,$5::text,$6::text,$7::text,$8::jsonb,$9::int
-       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE wa_message_id = $5::text AND user_id = $9::int) RETURNING *`,
+       WHERE NOT EXISTS (SELECT 1 FROM messages WHERE wa_message_id = $5::text AND user_id = $9::int)
+       RETURNING ${MESSAGE_COLUMNS}`,
       [req.params.id, 'out', 'whatsapp', body || null, waMessageId, mediaData || null, mediaMime || null, meta ? JSON.stringify(meta) : null, uid]
     );
     if (!rows.length) {
-      ({ rows } = await q('SELECT * FROM messages WHERE wa_message_id = $1 AND user_id = $2', [waMessageId, uid]));
+      ({ rows } = await q(`SELECT ${MESSAGE_COLUMNS} FROM messages WHERE wa_message_id = $1 AND user_id = $2`, [waMessageId, uid]));
     }
     await q('UPDATE leads SET last_contacted_at = now(), updated_at = now() WHERE id = $1', [req.params.id]);
 
     res.json({ ...rows[0], sent_via: sentVia });
+    publish(uid, 'message', Number(req.params.id));
   } catch (e) {
     next(e);
   }
@@ -1208,10 +1253,11 @@ leadsRouter.post('/:id/messages/:mid/react', async (req, res, next) => {
     const nextMeta = { ...(msg.meta || {}) };
     if (emoji) nextMeta.reaction_mine = emoji; else delete nextMeta.reaction_mine;
     const { rows: updated } = await q(
-      'UPDATE messages SET meta = $1 WHERE id = $2 RETURNING *',
+      `UPDATE messages SET meta = $1 WHERE id = $2 RETURNING ${MESSAGE_COLUMNS}`,
       [Object.keys(nextMeta).length ? JSON.stringify(nextMeta) : null, msg.id]
     );
     res.json(updated[0]);
+    publish(uid, 'status', msg.lead_id);
   } catch (e) {
     next(e);
   }
@@ -1223,11 +1269,74 @@ leadsRouter.patch('/:id/messages/:mid/star', async (req, res, next) => {
     const uid = req.user.id;
     const starred = !!req.body?.starred;
     const { rows } = await q(
-      'UPDATE messages SET starred = $1 WHERE id = $2 AND lead_id = $3 AND user_id = $4 RETURNING *',
+      `UPDATE messages SET starred = $1 WHERE id = $2 AND lead_id = $3 AND user_id = $4 RETURNING ${MESSAGE_COLUMNS}`,
       [starred, req.params.mid, req.params.id, uid]
     );
     if (!rows.length) return res.status(404).json({ error: 'Message not found.' });
     res.json(rows[0]);
+    publish(uid, 'status', rows[0].lead_id);
+  } catch (e) {
+    next(e);
+  }
+});
+
+// Only types a browser can't execute script from are shown inline. Anything else
+// a contact sends (HTML, SVG, documents…) is forced to download, because this
+// URL is on the app's own origin.
+const INLINE_MEDIA_RE = /^(image\/(jpeg|png|gif|webp|bmp)|video\/[\w.+-]+|audio\/[\w.+-]+)$/;
+const DOWNLOAD_EXT = {
+  'application/pdf': 'pdf', 'application/zip': 'zip', 'text/plain': 'txt', 'text/csv': 'csv',
+  'application/msword': 'doc', 'application/vnd.ms-excel': 'xls', 'application/vnd.ms-powerpoint': 'ppt',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx'
+};
+
+/** One message's attachment as a real (cacheable, seekable) file. */
+leadsRouter.get('/:id/messages/:mid/media', async (req, res, next) => {
+  try {
+    const { rows } = await q(
+      'SELECT media_data, media_mime FROM messages WHERE id=$1 AND lead_id=$2 AND user_id=$3 AND deleted_at IS NULL',
+      [req.params.mid, req.params.id, req.user.id]
+    );
+    const data = rows[0]?.media_data || '';
+    // data:<mime>[;param=…];base64,<payload>
+    const comma = data.indexOf(',');
+    if (!data.startsWith('data:') || comma < 0 || !data.slice(0, comma).endsWith(';base64')) {
+      return res.status(404).json({ error: 'No attachment on that message.' });
+    }
+    const file = Buffer.from(data.slice(comma + 1), 'base64');
+    const mime = String(rows[0].media_mime || data.slice(5, comma)).split(';')[0].trim().toLowerCase();
+    const inline = INLINE_MEDIA_RE.test(mime);
+
+    res.setHeader('Content-Type', inline ? mime : 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
+    res.setHeader('Accept-Ranges', 'bytes');
+    if (!inline) {
+      res.setHeader('Content-Disposition', `attachment; filename="whatsapp-${Number(req.params.mid)}.${DOWNLOAD_EXT[mime] || 'bin'}"`);
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
+
+    // Range requests: iOS Safari won't play video/audio without them.
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    let start = 0;
+    let end = file.length - 1;
+    if (range && (range[1] || range[2])) {
+      if (range[1]) {
+        start = Number(range[1]);
+        if (range[2]) end = Math.min(Number(range[2]), end);
+      } else {
+        start = Math.max(0, file.length - Number(range[2]));
+      }
+      if (start > end) {
+        res.setHeader('Content-Range', `bytes */${file.length}`);
+        return res.status(416).end();
+      }
+      res.status(206).setHeader('Content-Range', `bytes ${start}-${end}/${file.length}`);
+    }
+    res.setHeader('Content-Length', end - start + 1);
+    res.end(file.subarray(start, end + 1));
   } catch (e) {
     next(e);
   }
@@ -1285,6 +1394,7 @@ leadsRouter.delete('/:id/messages/:mid', async (req, res, next) => {
     // pull the very same message straight back in.
     await q('UPDATE messages SET deleted_at = now() WHERE id = $1 AND user_id = $2', [msg.id, uid]);
     res.json({ ok: true, revoked });
+    publish(uid, 'message', msg.lead_id);
   } catch (e) {
     next(e);
   }

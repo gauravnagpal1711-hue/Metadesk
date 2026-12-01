@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { api } from '../api.js';
 import LeadDrawer from '../components/LeadDrawer.jsx';
 import AddLeadModal from '../components/AddLeadModal.jsx';
@@ -10,6 +10,8 @@ import LeadFilterBar, { EMPTY_FILTERS } from '../components/LeadFilterBar.jsx';
 import SavedViews from '../components/SavedViews.jsx';
 import TaskStrip from '../components/TaskStrip.jsx';
 import { bucketOf } from '../lib/dateBuckets.js';
+import { subscribeLive, throttled } from '../lib/liveEvents.js';
+import { subscribeOutbox, getOutbox } from '../lib/outbox.js';
 
 const LAYOUT_KEY = 'adsdesk.leads.layout';
 
@@ -66,6 +68,17 @@ export default function Leads({ query, onBoardLoaded, syncSignal, campaigns = []
     const t = setInterval(() => load().catch(() => {}), 30000);
     return () => clearInterval(t);
   }, [load, syncSignal]);
+
+  // Unread badges update as messages arrive.
+  useEffect(() => {
+    const refresh = throttled(() => load().catch(() => {}), 1000);
+    const off = subscribeLive((ev) => { if (ev.type !== 'status') refresh(); });
+    return () => { off(); refresh.cancel(); };
+  }, [load]);
+
+  // A send that failed after its chat was closed must not go unnoticed.
+  const outbox = useSyncExternalStore(subscribeOutbox, getOutbox);
+  const unsent = outbox.filter((m) => m.status === 'failed' && leads.some((l) => l.id === m.leadId));
 
   // A reminder popup (or anything else outside this tab) asking to jump
   // straight to one lead's drawer.
@@ -179,6 +192,12 @@ export default function Leads({ query, onBoardLoaded, syncSignal, campaigns = []
       )}
 
       {error && <div className="notice bad" style={{ margin: '12px 24px 0' }}>{error}</div>}
+      {unsent.length > 0 && (
+        <div className="notice bad" style={{ margin: '12px 24px 0' }}>
+          {unsent.length === 1 ? 'A WhatsApp message' : `${unsent.length} WhatsApp messages`} didn't send.{' '}
+          <button className="btn sm" onClick={() => setOpenId(unsent[0].leadId)}>Open chat</button>
+        </div>
+      )}
 
       {layout === 'board' ? (
         <LeadBoard
@@ -204,6 +223,7 @@ export default function Leads({ query, onBoardLoaded, syncSignal, campaigns = []
       {openId && (
         <LeadDrawer
           leadId={openId}
+          preview={leads.find((l) => l.id === openId)}
           stages={stages}
           onClose={() => { setOpenId(null); reloadAll(); }}
         />

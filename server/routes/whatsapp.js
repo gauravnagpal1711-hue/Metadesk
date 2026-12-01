@@ -8,6 +8,7 @@ import { normalisePhone } from '../services/meta.js';
 import {
   loadWaConnection, saveWaConnection, userIdForPhoneNumberId, verifyTokenMatches, webPairingAllowed
 } from '../services/waConnection.js';
+import { publish } from '../services/events.js';
 
 const WEB_NOT_ALLOWED = 'WhatsApp Web pairing is not available on this account — connect a number via the Cloud API instead.';
 
@@ -66,6 +67,7 @@ export async function attachPending(userId, phone, leadId) {
   }
   await q('DELETE FROM pending_messages WHERE phone = $1 AND user_id = $2', [phone, userId]);
   await q('UPDATE leads SET wants_whatsapp = true, updated_at = now() WHERE id = $1', [leadId]);
+  publish(userId, 'message', leadId);
   return pend.length;
 }
 
@@ -92,12 +94,15 @@ export async function ingestIncoming(userId, m) {
   // "Delete for everyone" done on the phone (or by the lead): drop our copy so
   // the Conversation tab keeps mirroring what WhatsApp actually shows.
   if (m.revoke_id) {
-    const { rowCount } = await q(
-      'UPDATE messages SET deleted_at = now() WHERE wa_message_id = $1 AND user_id = $2 AND deleted_at IS NULL',
+    const { rows: gone, rowCount } = await q(
+      'UPDATE messages SET deleted_at = now() WHERE wa_message_id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING lead_id',
       [m.revoke_id, userId]
     );
     await q('DELETE FROM pending_messages WHERE wa_message_id = $1 AND user_id = $2', [m.revoke_id, userId]);
-    if (rowCount) console.log(`[WhatsApp u${userId}] Message ${m.revoke_id} deleted for everyone — removed locally`);
+    if (rowCount) {
+      publish(userId, 'message', gone[0].lead_id);
+      console.log(`[WhatsApp u${userId}] Message ${m.revoke_id} deleted for everyone — removed locally`);
+    }
     return null;
   }
 
@@ -108,13 +113,14 @@ export async function ingestIncoming(userId, m) {
   if (m.reaction) {
     const field = fromMe ? 'reaction_mine' : 'reaction_theirs';
     const { rows: target } = await q(
-      'SELECT id, meta FROM messages WHERE wa_message_id = $1 AND user_id = $2',
+      'SELECT id, lead_id, meta FROM messages WHERE wa_message_id = $1 AND user_id = $2',
       [m.reaction.targetId, userId]
     );
     if (target.length) {
       const nextMeta = { ...(target[0].meta || {}) };
       if (m.reaction.emoji) nextMeta[field] = m.reaction.emoji; else delete nextMeta[field];
       await q('UPDATE messages SET meta = $1 WHERE id = $2', [Object.keys(nextMeta).length ? JSON.stringify(nextMeta) : null, target[0].id]);
+      publish(userId, 'status', target[0].lead_id);
     }
     return null;
   }
@@ -160,7 +166,7 @@ export async function ingestIncoming(userId, m) {
     delete meta.reply_to_id;
   }
 
-  await q(
+  const { rowCount: added } = await q(
     `INSERT INTO messages (lead_id, direction, channel, body, wa_message_id, media_data, media_mime, meta, created_at, user_id)
     SELECT $1::int,$2::text,'whatsapp',$3::text,$4::text,$5::text,$6::text,$7::jsonb,$8::timestamptz,$9::int
     WHERE NOT EXISTS (SELECT 1 FROM messages WHERE wa_message_id = $4::text AND user_id = $9::int)`,
@@ -172,6 +178,7 @@ export async function ingestIncoming(userId, m) {
     `UPDATE leads SET wants_whatsapp = true, updated_at = now()${fromMe ? ', last_contacted_at = now()' : ''} WHERE id = $1`,
     [lead.id]
   );
+  if (added) publish(userId, 'message', lead.id);
   console.log(`[WhatsApp u${userId}] ${fromMe ? 'out' : 'in'} message attached to lead ${lead.id}`);
   return lead;
 }
@@ -242,6 +249,8 @@ async function ingestHistoryBatch(userId, items) {
       console.error('History backfill failed for one message:', e.message);
     }
   }
+  // One push per batch — revokes and reactions in it are covered too.
+  publish(userId, 'message');
   if (attached || reconciled) {
     console.log(`[WhatsApp u${userId}] History sync: attached ${attached}, reconciled ${reconciled} message(s)`);
   }
@@ -272,12 +281,14 @@ const STATUS_RANK = { sent: 1, delivered: 2, read: 3 };
  *  already-recorded 'read'. */
 async function ingestStatusUpdate(userId, { wa_message_id, status }) {
   if (!wa_message_id || !STATUS_RANK[status]) return;
-  await q(
+  const { rows } = await q(
     `UPDATE messages SET status = $1
      WHERE wa_message_id = $2 AND user_id = $3
-       AND COALESCE(array_position(ARRAY['sent','delivered','read'], status), 0) <= $4`,
+       AND COALESCE(array_position(ARRAY['sent','delivered','read'], status), 0) <= $4
+     RETURNING lead_id`,
     [status, wa_message_id, userId, STATUS_RANK[status]]
   );
+  if (rows.length) publish(userId, 'status', rows[0].lead_id);
 }
 
 onWebMessage(ingestIncoming);
