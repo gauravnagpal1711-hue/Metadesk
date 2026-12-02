@@ -78,11 +78,22 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
   const allSelected = rows.length > 0 && rows.every((d) => selected.has(d.id));
   const setField = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
 
+  /** Applies changes to one row. A draft that became sent leaves the queue unless the filter asks for sent ones. */
+  function applyChange(d, id, changes) {
+    if (!d) return d;
+    const hideSent = changes.status === 'sent' && !['sent', 'all'].includes(query.filters.status);
+    if (hideSent) {
+      const drafts = d.drafts.filter((row) => row.id !== id);
+      return { ...d, drafts, total: Math.max(0, d.total - (drafts.length < d.drafts.length ? 1 : 0)) };
+    }
+    return { ...d, drafts: d.drafts.map((row) => (row.id === id ? { ...row, ...changes } : row)) };
+  }
+
   /** Saves changes to one draft and refreshes that row in place. */
   async function patchDraft(id, changes) {
     try {
       await api.patch(`/messages/drafts/${id}`, changes);
-      setData((d) => ({ ...d, drafts: d.drafts.map((row) => (row.id === id ? { ...row, ...changes } : row)) }));
+      setData((d) => applyChange(d, id, changes));
       return true;
     } catch (e) {
       notify(e.message, 'bad');
@@ -108,10 +119,7 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
   /** Sends the reviewed draft on WhatsApp now. Throws with the reason if it could not be sent. */
   async function sendDraft(id, message) {
     const r = await api.post(`/messages/drafts/${id}/send`, { message });
-    setData((d) => ({
-      ...d,
-      drafts: d.drafts.map((row) => (row.id === id ? { ...row, draft_message: r.draft_message, status: 'sent' } : row))
-    }));
+    setData((d) => applyChange(d, id, { draft_message: r.draft_message, status: 'sent' }));
     notify(`Sent on WhatsApp${r.sent_via ? ` (${r.sent_via})` : ''}${r.warning ? `. ${r.warning}` : ''}`, r.warning ? 'bad' : 'good');
     return r;
   }
@@ -167,11 +175,12 @@ export default function DraftQueue({ stages, campaigns, enabled, active, request
           {campaigns.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <select className="select" aria-label="Status" value={form.status} onChange={setField('status')}>
-          <option value="">All statuses</option>
+          <option value="">To do (not sent)</option>
           <option value="pending">Pending</option>
           <option value="reviewed">Reviewed</option>
-          <option value="sent">Sent</option>
           <option value="skipped">Skipped</option>
+          <option value="sent">Sent</option>
+          <option value="all">All statuses</option>
         </select>
         <label className="fu-date">From <input type="date" className="input" value={form.date_from} onChange={setField('date_from')} /></label>
         <label className="fu-date">To <input type="date" className="input" value={form.date_to} onChange={setField('date_to')} /></label>

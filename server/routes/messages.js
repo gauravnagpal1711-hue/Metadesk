@@ -316,9 +316,14 @@ messagesRouter.get('/drafts', handle(async (req, res) => {
   const clauses = ['d.user_id = $1'];
   if (stage_id) clauses.push(`d.stage_id = ${add(toId(stage_id) || 0)}`);
   if (campaign_name) clauses.push(`d.campaign_name = ${add(String(campaign_name))}`);
-  if (status) {
+  if (status === 'all') {
+    // Explicitly everything, sent included.
+  } else if (status) {
     if (!STATUSES.includes(status)) throw bad('Unknown status.');
     clauses.push(`d.status = ${add(status)}`);
+  } else {
+    // The default queue is the work still to do: a sent draft leaves it (find it under Status → Sent).
+    clauses.push(`d.status <> 'sent'`);
   }
   for (const [value, op] of [[date_from, '>='], [date_to, '<=']]) {
     if (!value) continue;
