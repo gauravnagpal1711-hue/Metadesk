@@ -87,11 +87,46 @@ function dueRules(setting) {
       { kind: 'appointment_noshow', column: 'appointment_date', offset: -setting.appointment_noshow_days_after }
     ];
   }
-  // Due on the date set on the lead. Leads with no date are never due this way.
+  // Due on or after the date set on the lead. Leads with no date are never due this way.
   if (setting.use_followup_date && setting.requires_followup_date) {
-    return [{ kind: 'followup', column: 'followup_date', offset: 0 }];
+    return [{ kind: 'followup', column: 'followup_date', offset: 0, mode: 'date' }];
   }
-  return [{ kind: 'followup', column: 'stage_changed_at', offset: -setting.follow_up_after_days }];
+  return [{ kind: 'followup', column: 'stage_changed_at', offset: -setting.follow_up_after_days, mode: 'interval' }];
+}
+
+/**
+ * SQL (using the shared params) for "this lead is due today". Appointment drafts
+ * must land on their exact day. Follow-ups catch up instead: a lead that was
+ * missed (follow-ups not started yet, app down, long idle) is still due.
+ *  - interval: N days since the last touch, where a touch is entering the stage
+ *    or a draft for it being sent or skipped (a skipped draft = "touched", so the
+ *    next one comes N days later).
+ *  - date: the lead's follow-up date has arrived and no draft covers it yet.
+ * A lead with a pending/reviewed draft never gets a second one.
+ */
+function dueCondition(rule) {
+  if (rule.mode === 'interval') {
+    return `
+      (GREATEST(
+         l.stage_changed_at,
+         COALESCE((SELECT max(d.updated_at) FROM follow_up_drafts d
+                   WHERE d.lead_id = l.id AND d.stage_id = $2 AND d.kind = $4
+                     AND d.status IN ('sent','skipped')), l.stage_changed_at)
+       ) AT TIME ZONE $5)::date <= $3::date + $6::int
+      AND NOT EXISTS (SELECT 1 FROM follow_up_drafts d
+            WHERE d.lead_id = l.id AND d.stage_id = $2 AND d.kind = $4 AND d.status IN ('pending','reviewed'))`;
+  }
+  if (rule.mode === 'date') {
+    return `
+      (l.${rule.column} AT TIME ZONE $5)::date <= $3::date + $6::int
+      AND NOT EXISTS (SELECT 1 FROM follow_up_drafts d
+            WHERE d.lead_id = l.id AND d.stage_id = $2 AND d.kind = $4
+              AND (d.status IN ('pending','reviewed') OR d.scheduled_for >= (l.${rule.column} AT TIME ZONE $5)::date))`;
+  }
+  return `
+      (l.${rule.column} AT TIME ZONE $5)::date = $3::date + $6::int
+      AND NOT EXISTS (SELECT 1 FROM follow_up_drafts d
+            WHERE d.lead_id = l.id AND d.stage_id = $2 AND d.kind = $4 AND d.scheduled_for = $3::date)`;
 }
 
 /** Leads that are due today for one rule and don't have that draft yet. */
@@ -111,7 +146,7 @@ async function dueLeads(userId, setting, rule, { today, timeZone, onlyCampaign }
   const { rows } = await q(
     `SELECT l.* FROM leads l
      WHERE l.user_id = $1 AND l.stage_id = $2 AND l.is_meta_verified = true
-       AND (l.${rule.column} AT TIME ZONE $5)::date = $3::date + $6::int
+       AND ${dueCondition(rule)}
        AND ${scope}
        AND NOT EXISTS (SELECT 1 FROM follow_up_drafts d
              WHERE d.lead_id = l.id AND d.stage_id = $2 AND d.kind = $4 AND d.scheduled_for = $3::date)
