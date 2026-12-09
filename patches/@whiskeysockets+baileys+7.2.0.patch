@@ -1,8 +1,8 @@
 diff --git a/node_modules/@whiskeysockets/baileys/lib/Utils/chat-utils.js b/node_modules/@whiskeysockets/baileys/lib/Utils/chat-utils.js
-index c30265d..f93b1c6 100644
+index 242128b..2220001 100644
 --- a/node_modules/@whiskeysockets/baileys/lib/Utils/chat-utils.js
 +++ b/node_modules/@whiskeysockets/baileys/lib/Utils/chat-utils.js
-@@ -795,6 +795,16 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
+@@ -860,6 +860,16 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
                  }
          });
      }
