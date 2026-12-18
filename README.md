@@ -193,3 +193,51 @@ client/src/
   components/           LeadDrawer, Login
   styles.css            all styling
 ```
+
+
+## Existing Customers
+
+A separate module (main menu: **Existing Customers**) for people who have already visited. It never touches the lead funnel or its follow-up draft queue. Customers are read **live** from a Google Sheet; the app adds drafts, offers, opt-outs and a learning log on top.
+
+**Nothing is ever sent automatically.** The module only writes drafts. You read each one and press *Approve & send*.
+
+### Setup
+
+1. **Service account.** In Google Cloud project `metadesk-video-gen`, the service account `metadesk-clients@metadesk-video-gen.iam.gserviceaccount.com` needs a JSON key (IAM & Admin > Service accounts > Keys > Add key > JSON). Enable the **Google Sheets API** on that project.
+2. **Share the sheet.** Open the customer sheet, press Share, and add the service account's email as **Viewer** (the owner has already done this).
+3. **Env var.** Set `GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON` to the key file's contents, raw or base64. On Railway paste it as one variable. Do not use `GOOGLE_SERVICE_ACCOUNT_JSON`: the Vertex AI image/video generator already uses that name for a different account. (If only `GOOGLE_SERVICE_ACCOUNT_JSON` exists, the module falls back to it.) Never commit the key; `.env.example` holds placeholders only.
+4. `ANTHROPIC_API_KEY` (already used by the follow-ups) writes the drafts. Without it a plain built-in text is used.
+5. **Templates** (optional but needed for most customers). WhatsApp only allows free text within 24 hours of the customer's last message. Create four templates in Meta Business Manager (feedback, recall, check-in, offer; body `{{1}}` = first name, `{{2}}` = service names; the offer one with an image header), then set `EC_TEMPLATE_FEEDBACK`, `EC_TEMPLATE_RECALL`, `EC_TEMPLATE_CHECKIN`, `EC_TEMPLATE_OFFER` (and `EC_TEMPLATE_LANGUAGE`). A draft for someone outside the 24 hours is flagged **Needs approved template**; on the Cloud API the template is sent instead of the draft text (its wording is fixed on Meta's side). Through paired WhatsApp Web there is no 24-hour rule and the draft text is sent as is.
+6. The database tables are created on boot (`server/migrations/add_existing_customers.sql`).
+
+### Using it
+
+- **Customers**: every customer with their visit history, per-service next due date and why (service cycle, the cycle floor, or their own median gap), and an **opt-out** switch. *Edit cycles* changes the days per service. *Re-read sheet now* skips the 5-minute cache.
+- **Offers**: add, edit, deactivate; title, price, picture (JPEG/PNG/WebP up to 5 MB, stored in the database like the app's other media), the services it suits, active flag. Keep **4-5 active**; a 6th is refused. Drafts only ever quote an offer's price from here.
+- **Existing Customer Draft Queue**: *Find customers who are due* drafts the most urgent customers (up to 25 per run). Each draft shows the customer, services, reason (feedback / recall / check-in / offer), due date, text and, for offers, the picture. Actions: **Approve & send**, **Edit**, **Skip**, **Snooze**.
+
+### The rules
+
+| | |
+|---|---|
+| Feedback | 7 days after a visit, once per visit |
+| Recall | when a service is due: last visit + the customer's own median gap (2+ visits of it), never earlier than the service cycle. One combined message per visit, timed to the first due service |
+| Check-in | a service taken once and not repeated for more than 2 x its cycle |
+| Offer | an active offer matching their services; also anyone lapsed on every service; each offer at most once per customer |
+| Caps (fixed) | 1 feedback/recall/check-in per 14 days; 1 offer per 15 days; 2 unanswered in a row = 60-day pause; nobody who visited in the last 7 days; opted-out never |
+
+The caps are checked again at the moment you press send, so a stale draft cannot break them. Cycles default to threading 30, wax 30, facial 45, bleach 60, pedicure 60, hair spa 30. Everything tunable lives in `server/config/existingCustomers.js`, including the **service keyword map**: add a spelling there if a service lands in "other".
+
+### Learning loop
+
+Every sent message is logged (draft, mobile, services, type, style variant, time). If the customer's next visit shows up in the sheet within 2 x the cycle, it is marked a success; otherwise no response. Reply and rebooking rates are tracked per service and per style variant (`GET /api/existing-customers/learning`) and rank the style variants for later drafts. The caps, cycles and opt-outs are never changed automatically.
+
+### Dry run and tests
+
+```
+npm run ec:dry-run                 # reads the live sheet, prints the drafts it WOULD create, sends and saves nothing
+node scripts/ec-dry-run.mjs --limit 60 --ai --user 1
+npm test                           # service normalisation, due dates, caps, learning loop
+```
+
+The dry run needs the service account env var. With `DATABASE_URL` set it also reads opt-outs, message history and offers, so the caps apply as in the app.

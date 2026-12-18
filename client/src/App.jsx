@@ -11,6 +11,7 @@ import ReachUs from './tabs/ReachUs.jsx';
 import Flowchart from './tabs/Flowchart.jsx';
 import AppointmentMessages from './tabs/AppointmentMessages.jsx';
 import FollowUps from './tabs/FollowUps.jsx';
+import ExistingCustomers from './tabs/ExistingCustomers.jsx';
 import ReminderPopups from './components/ReminderPopups.jsx';
 
 const TABS = [
@@ -18,6 +19,7 @@ const TABS = [
   { id: 'campaigns', label: 'Campaigns', title: 'Campaigns', sub: 'Live from Meta Marketing API · inline budget edit' },
   { id: 'leads', label: 'Leads', title: 'Leads', sub: 'Drag leads through the funnel · click for detail' },
   { id: 'followups', label: 'Messages & Follow-ups', title: 'Messages & Follow-ups', sub: 'Stage templates, follow-up timing and drafts you send yourself' },
+  { id: 'existing', label: 'Existing Customers', title: 'Existing Customers', sub: 'Feedback, recalls, check-ins and offers for people who have already visited' },
   { id: 'insights', label: 'Insights', title: 'Insights', sub: 'Pipeline conversion, velocity and lead sources' },
   { id: 'facebook', label: 'Facebook', title: 'Facebook', sub: 'OAuth connection, account and lead form mapping' },
   { id: 'apptmsgs', label: 'Appointment messages', title: 'Appointment messages', sub: 'Auto WhatsApp confirmation + day-before reminder' },
@@ -40,6 +42,7 @@ const ICONS = {
   facebook: <><path d="M14 8.5h2.5V5H14a3.5 3.5 0 0 0-3.5 3.5V11H8v3.5h2.5V21H14v-6.5h2.4l.6-3.5H14V8.8c0-.2.1-.3.3-.3z" /></>,
   apptmsgs: <><rect x="3.5" y="5" width="17" height="15" rx="2" /><path d="M3.5 10h17M8 3v4M16 3v4" /></>,
   followups: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3.5 7l8.5 6 8.5-6" /></>,
+  existing: <><circle cx="12" cy="8" r="3.2" /><path d="M5.5 19.5c.5-3.4 3.2-5.5 6.5-5.5s6 2.1 6.5 5.5" /><path d="M17.5 4.5l1.2 1.2 2.3-2.4" /></>,
   connect: <><path d="M4 20l1.2-4.1A8 8 0 1 1 8.2 19z" /><path d="M9 9.5c.3 2.4 2.6 4.7 5.5 5.5l1.3-1.3-2-1-1 .8c-.9-.4-1.7-1.2-2.1-2.1l.8-1-1-2z" /></>,
   flowchart: <><rect x="3.5" y="4" width="7" height="5" rx="1.2" /><rect x="13.5" y="15" width="7" height="5" rx="1.2" /><path d="M7 9v3.5a2 2 0 0 0 2 2h4.5" /></>,
   reachus: <><path d="M21 4L10.5 14.5" /><path d="M21 4l-6.5 17-4-6.5L4 10.5z" /></>,
@@ -313,6 +316,7 @@ export default function App() {
             />
           )}
           {tab === 'followups' && <FollowUps />}
+          {tab === 'existing' && <ExistingCustomers />}
           {tab === 'insights' && <Insights campaigns={campaigns} syncSignal={syncSignal} />}
           {tab === 'facebook' && <Facebook onConnectionChange={refreshConnections} onNavigate={setTab} />}
           {tab === 'connect' && <Connect onConnectionChange={refreshConnections} />}

@@ -44,7 +44,7 @@ function anthropic() {
   return client;
 }
 
-async function askClaude({ system, user, format, effort = 'low' }) {
+export async function askClaude({ system, user, format, effort = 'low' }) {
   let response;
   try {
     response = await anthropic().beta.messages.create({
@@ -295,7 +295,7 @@ function someOf(list, max) {
 }
 
 /** Models like to wrap a message in quotes or pad it with blank lines. */
-const tidy = (s) => s.replace(/^["“”'`]+|["“”'`]+$/g, '').replace(/\n{3,}/g, '\n\n').trim();
+export const tidy = (s) => s.replace(/^["“”'`]+|["“”'`]+$/g, '').replace(/\n{3,}/g, '\n\n').trim();
 
 /**
  * One draft for one lead. A template, when given, is simply filled in; otherwise

@@ -27,6 +27,8 @@ import { eventStream } from './services/events.js';
 import { messagesRouter } from './routes/messages.js';
 import { startScheduler } from './services/followUpScheduler.js';
 import { applyFollowUpMigration } from './migrations/applyFollowUp.js';
+import { applyExistingCustomersMigration } from './migrations/applyExistingCustomers.js';
+import { existingCustomersRouter } from './routes/existingCustomers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -67,6 +69,7 @@ app.use('/api/whatsapp', whatsappRouter);
 app.use('/api/reach-us', reachUsRouter);
 app.use('/api/appointment-messages', appointmentMessagesRouter);
 app.use('/api/messages', messagesRouter);
+app.use('/api/existing-customers', existingCustomersRouter);
 
 // Serve the built React app for every non-API route.
 const clientDist = path.join(__dirname, '..', 'client', 'dist');
@@ -179,6 +182,9 @@ if (process.env.ADS_DESK_NO_BOOT !== '1') initDb()
       () => true,
       (e) => { console.error('Follow-up migration failed:', e.message); return false; }
     );
+
+    // Likewise for Existing Customers: a failed migration leaves that module unusable, not the app down.
+    await applyExistingCustomersMigration().catch((e) => console.error('Existing Customers migration failed:', e.message));
 
     app.listen(PORT, () => {
       console.log(`Meta Ads Manager listening on ${PORT}`);

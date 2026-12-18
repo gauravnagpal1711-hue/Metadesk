@@ -12,6 +12,8 @@
     "start": "node server/index.js",
     "postinstall": "node scripts/postinstall.js",
     "dev:server": "node --watch server/index.js",
+    "test": "node --test \"server/tests/ec/*.test.js\"",
+    "ec:dry-run": "node scripts/ec-dry-run.mjs",
     "dev:client": "npm --prefix client run dev"
   },
   "dependencies": {

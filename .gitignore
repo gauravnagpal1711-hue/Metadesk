@@ -10,3 +10,5 @@ dist/
 wa-session/
 data/
 google-credentials.json
+
+sheets-key.json
