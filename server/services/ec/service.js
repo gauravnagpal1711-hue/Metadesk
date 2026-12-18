@@ -13,7 +13,7 @@ import { composeDraft, loadCustomerMessages } from './drafting.js';
 import { activeOffers, getOffer, getOfferImage } from './offers.js';
 import { insideServiceWindow, sendToCustomer, mirrorIntoLeadChat } from './whatsapp.js';
 import { loadStyleSamples, businessDescription } from '../followUpAIService.js';
-import { DEFAULT_CYCLES, CATEGORIES, WINDOWS } from '../../config/existingCustomers.js';
+import { DEFAULT_CYCLES, CATEGORIES, WINDOWS, TEMPLATES } from '../../config/existingCustomers.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const SETTINGS_KEY = 'ec_settings';
@@ -271,7 +271,9 @@ export async function generateDrafts(userId, { limit = WINDOWS.maxDraftsPerRun, 
       const messages = await loadCustomerMessages(userId, c.mobile);
       const variant = pickVariant(statsForService(stats, c.services[0]));
       const { text } = await composeDraft({ candidate: c, profile: c.profile, messages, offer, variant, samples, business, today, useAI });
-      const needsTemplate = !(await insideServiceWindow(userId, c.mobile, now));
+      // Flagged only when an approved template is configured for this kind AND would replace the typed text.
+      // With no template set up, every draft is a plain typed message (sent via WhatsApp Web).
+      const needsTemplate = !(await insideServiceWindow(userId, c.mobile, now)) && !!TEMPLATES.names[c.kind];
       const key = c.kind === 'offer' ? `offer:${c.mobile}:${c.offerId}` : `${c.kind}:${c.mobile}:${c.visitDate}`;
       const { rowCount } = await q(
         `INSERT INTO ec_drafts (user_id, mobile, customer_name, kind, services, visit_date, due_date, draft_message, offer_id,
@@ -314,6 +316,7 @@ export async function listDrafts(userId, { status = 'pending', includeSnoozed = 
   return {
     drafts: rows.map((r) => ({
       ...r,
+      needs_template: r.needs_template && !!TEMPLATES.names[r.kind], // older drafts were flagged before this rule
       image_url: r.image_id != null ? `/api/existing-customers/offers/${r.offer_id}/image?v=${r.image_id}` : null
     })),
     snoozed
@@ -397,7 +400,7 @@ export async function sendDraft(userId, id, { message } = {}) {
     let warning;
     try {
       await q(`UPDATE ec_drafts SET status = 'sent', sent_at = now(), draft_message = $3, needs_template = $4, updated_at = now() WHERE id = $1 AND user_id = $2`,
-        [id, userId, text, needsTemplate]);
+        [id, userId, text, sent.usedTemplate]);
       await q(
         `INSERT INTO ec_message_log (user_id, draft_id, mobile, services, message_type, visit_date, style_variant, via, used_template, cycle_days)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
@@ -411,7 +414,7 @@ export async function sendDraft(userId, id, { message } = {}) {
       console.error(`Customer draft ${id} was sent but its records could not be saved:`, e.message);
       warning = 'It was sent, but it could not be fully recorded.';
     }
-    return { sent_via: sent.via, used_template: sent.usedTemplate, needs_template: needsTemplate, ...(warning ? { warning } : {}) };
+    return { sent_via: sent.via, used_template: sent.usedTemplate, needs_template: sent.usedTemplate, ...(warning ? { warning } : {}) };
   } finally {
     sending.delete(id);
   }
