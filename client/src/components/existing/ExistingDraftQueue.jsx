@@ -14,6 +14,31 @@ const shortDate = (ymd) => {
   return new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 
+/** The customer's whole WhatsApp history, loaded when opened. */
+function Conversation({ mobile }) {
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    api.get(`/existing-customers/customers/${mobile}/conversation`).then(setData).catch((e) => setErr(e.message));
+  }, [mobile]);
+  if (err) return <div className="notice bad">{err}</div>;
+  if (!data) return <div className="fu-sub">Loading the conversation…</div>;
+  if (!data.messages.length) return <div className="fu-sub">No WhatsApp messages with this number yet.</div>;
+  return (
+    <div className="ec-convo">
+      {data.messages.map((m, i) => (
+        <div key={i} className={`ec-msg ${m.from === 'You' ? 'me' : 'them'}`}>
+          <div className="ec-msg-body">{m.text}</div>
+          <div className="ec-msg-meta">
+            {m.from === 'You' ? 'You' : 'Customer'} · {new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}
+            {m.note ? ` · ${m.note}` : ''}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function ExistingDraftQueue({ boot, notify, reloadStatus, active }) {
   const [status, setStatus] = useState('pending');
   const [data, setData] = useState(null);
@@ -21,6 +46,8 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
   const [editing, setEditing] = useState(null); // { id, text }
   const [busy, setBusy] = useState(null);       // `${id}:${action}` or 'generate'
   const [snooze, setSnooze] = useState({});     // draft id -> days chosen
+  const [convoOpen, setConvoOpen] = useState(() => new Set()); // draft ids showing their conversation
+  const toggleConvo = (id) => setConvoOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const latest = useRef(0);
 
   const load = useCallback(async () => {
@@ -149,7 +176,9 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
               ? <textarea className="textarea" rows={5} value={editing.text} onChange={(e) => setEditing({ id: d.id, text: e.target.value })} />
               : <div className="fu-quote">{d.draft_message}</div>}
 
-            {pending && (
+            {convoOpen.has(d.id) && <div style={{ marginBottom: 10 }}><Conversation mobile={d.mobile} /></div>}
+
+            {pending ? (
               <div className="fu-bar" style={{ marginBottom: 0 }}>
                 <button className="btn primary sm" onClick={() => send(d)} disabled={!!busy}>
                   {busy === `${d.id}:send` ? 'Sending…' : 'Approve & send'}
@@ -169,6 +198,13 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
                   </select>
                   <button className="btn ghost sm" onClick={() => doSnooze(d)} disabled={!!busy}>Snooze</button>
                 </span>
+                <button className="btn ghost sm" onClick={() => toggleConvo(d.id)} aria-expanded={convoOpen.has(d.id)}>
+                  {convoOpen.has(d.id) ? 'Hide conversation' : 'Conversation'}
+                </button>
+              </div>
+            ) : (
+              <div className="fu-bar" style={{ marginBottom: 0 }}>
+                <button className="btn ghost sm" onClick={() => toggleConvo(d.id)}>{convoOpen.has(d.id) ? 'Hide conversation' : 'Conversation'}</button>
               </div>
             )}
           </div>

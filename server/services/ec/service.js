@@ -420,6 +420,25 @@ export async function sendDraft(userId, id, { message } = {}) {
   }
 }
 
+/**
+ * The whole conversation with one customer, oldest first: their WhatsApp chat (matched by mobile) plus
+ * messages sent from this module to someone who is not a lead, which have no chat row of their own.
+ */
+export async function customerConversation(userId, mobile) {
+  if (!/^[6-9]\d{9}$/.test(mobile)) throw fail(400, 'That is not a 10-digit mobile number.');
+  const chat = await loadCustomerMessages(userId, mobile);
+  const { rows } = await q(
+    `SELECT draft_message, kind, sent_at FROM ec_drafts WHERE user_id = $1 AND mobile = $2 AND status = 'sent' AND sent_at IS NOT NULL`,
+    [userId, mobile]
+  );
+  const known = new Set(chat.filter((m) => m.from === 'You').map((m) => m.text.replace(/\s+/g, ' ').trim()));
+  const extra = rows
+    .filter((r) => !known.has(String(r.draft_message).replace(/\s+/g, ' ').trim()))
+    .map((r) => ({ from: 'You', text: r.draft_message, at: r.sent_at, note: `sent from Existing Customers (${r.kind})` }));
+  const messages = [...chat, ...extra].sort((a, b) => new Date(a.at) - new Date(b.at));
+  return { messages, count: messages.length };
+}
+
 /* ---------- opt-outs ---------- */
 
 export async function setOptOut(userId, mobile, optedOut) {

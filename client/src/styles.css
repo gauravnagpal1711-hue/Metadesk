@@ -1558,3 +1558,9 @@ a.wa-btn:hover { background: rgba(0, 168, 132, .2); }
 .ec-offer-img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--r); border: 1px solid var(--line); }
 .ec-offer-img.ec-thumb-empty { min-height: 120px; }
 .ec-off { opacity: .6; }
+.ec-convo { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 10px; background: var(--surface-soft); border: 1px solid var(--line); border-radius: var(--r); }
+.ec-msg { max-width: 82%; padding: 7px 10px; border-radius: 10px; font-size: 13px; }
+.ec-msg.me { align-self: flex-end; background: #d9fdd3; }
+.ec-msg.them { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); }
+.ec-msg-body { white-space: pre-wrap; word-break: break-word; }
+.ec-msg-meta { font-size: 10.5px; color: var(--muted); margin-top: 3px; }

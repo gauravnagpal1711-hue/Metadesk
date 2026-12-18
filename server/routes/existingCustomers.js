@@ -9,7 +9,7 @@ import { sheetConfigured, loadSheet } from '../services/ec/sheet.js';
 import { OFFER_SERVICES, listOffers, createOffer, updateOffer, setOfferImage, getOfferImage } from '../services/ec/offers.js';
 import {
   getEcSettings, saveEcSettings, refreshAll, generateDrafts, listDrafts, editDraft, skipDraft, snoozeDraft,
-  sendDraft, setOptOut, listCustomers, customerDetail, learningStats
+  sendDraft, setOptOut, listCustomers, customerDetail, customerConversation, learningStats
 } from '../services/ec/service.js';
 import { TEMPLATES, CAPS, OFFERS, STYLE_VARIANTS } from '../config/existingCustomers.js';
 import { parseDataUrl } from '../services/media.js';
@@ -79,6 +79,8 @@ existingCustomersRouter.get('/customers', handle(async (req, res) => {
 }));
 
 existingCustomersRouter.get('/customers/:mobile', handle(async (req, res) => res.json(await customerDetail(req.user.id, req.params.mobile))));
+
+existingCustomersRouter.get('/customers/:mobile/conversation', handle(async (req, res) => res.json(await customerConversation(req.user.id, req.params.mobile))));
 
 existingCustomersRouter.put('/customers/:mobile/opt-out', handle(async (req, res) => {
   if (typeof req.body?.opted_out !== 'boolean') throw bad('Send opted_out: true or false.');
