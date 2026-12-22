@@ -23,11 +23,24 @@ export async function loadCustomerMessages(userId, mobile) {
      ORDER BY m.created_at ASC, m.id ASC`,
     [userId, mobile]
   );
-  return rows.map((r) => ({
-    from: r.direction === 'out' ? 'You' : 'Customer',
-    text: [r.media_mime ? '[attachment]' : '', String(r.body || '').trim()].filter(Boolean).join(' '),
-    at: r.created_at
-  }));
+  // Customers who aren't leads have no `messages` rows: whatever WhatsApp delivered for their number
+  // while this app was connected sits in pending_messages, so include it.
+  const { rows: pending } = await q(
+    `SELECT direction, body, media_mime, created_at
+     FROM pending_messages
+     WHERE user_id = $1
+       AND right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 10) = $2
+       AND (btrim(coalesce(body, '')) <> '' OR media_mime IS NOT NULL)
+     ORDER BY created_at ASC, id ASC`,
+    [userId, mobile]
+  );
+  return [...rows, ...pending]
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+    .map((r) => ({
+      from: r.direction === 'out' ? 'You' : 'Customer',
+      text: [r.media_mime ? '[attachment]' : '', String(r.body || '').trim()].filter(Boolean).join(' '),
+      at: r.created_at
+    }));
 }
 
 /** Newest messages that fit the budget, oldest first, plus how many older ones were left out. */
