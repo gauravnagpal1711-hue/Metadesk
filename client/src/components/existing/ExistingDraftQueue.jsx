@@ -55,6 +55,7 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
     try {
       const r = await api.get(`/existing-customers/drafts?status=${status}`);
       if (n === latest.current) { setData(r); setError(''); }
+      return r;
     } catch (e) {
       if (n === latest.current) setError(e.message);
     }
@@ -81,6 +82,13 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
       await Promise.all([load(), reloadStatus()]);
     } catch (e) { notify(e.message, 'bad'); }
   });
+
+  // Refresh reloads the list. With nothing waiting it also looks for customers who are due; only
+  // then, so pressing it again doesn't keep paying for another batch of AI drafts.
+  const refresh = async () => {
+    const r = await load();
+    if (r && status === 'pending' && !r.drafts.length && boot.sheet_configured) await generate();
+  };
 
   const send = (d) => run(`${d.id}:send`, async () => {
     try {
@@ -124,7 +132,9 @@ export default function ExistingDraftQueue({ boot, notify, reloadStatus, active 
           <option value="skipped">Skipped</option>
           <option value="all">All</option>
         </select>
-        <button className="btn ghost sm" onClick={load}>Refresh</button>
+        <button className="btn ghost sm" onClick={refresh} disabled={busy === 'generate'}>
+          {busy === 'generate' ? 'Finding customers…' : 'Refresh'}
+        </button>
         {data?.snoozed > 0 && status === 'pending' && <span className="fu-sub">{data.snoozed} snoozed</span>}
       </div>
       <p className="fu-hint">
