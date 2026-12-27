@@ -324,6 +324,11 @@ messagesRouter.get('/drafts', handle(async (req, res) => {
   } else {
     // The default queue is the work still to do: a sent draft leaves it (find it under Status → Sent).
     clauses.push(`d.status <> 'sent'`);
+    // A skipped draft leaves it at the next 09:00 IST (find it under Status → Skipped). It is only
+    // hidden, not deleted: the generator reads it to know the lead was already handled.
+    clauses.push(`(d.status <> 'skipped' OR d.updated_at >=
+      (date_trunc('day', (now() AT TIME ZONE 'Asia/Kolkata') - interval '9 hours') + interval '9 hours')
+        AT TIME ZONE 'Asia/Kolkata')`);
   }
   for (const [value, op] of [[date_from, '>='], [date_to, '<=']]) {
     if (!value) continue;
