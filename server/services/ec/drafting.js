@@ -82,18 +82,22 @@ const serviceList = (services) => {
   return s;
 };
 
+/** Puts the greeting ("Hi Priya ji,") on a line of its own, so the message starts on the next one. */
+export const greetingOnOwnLine = (text) => String(text).replace(/^((?:hi|hello|hey|namaste)\b[^,!.?\n]{0,40}[,!])[ \t]*\n*(.?)/i, (_, greeting, first) => `${greeting}\n${first.toUpperCase()}`);
+
 export function fallbackDraft({ candidate, name, offer }) {
   const who = firstName(name) ? `Hi ${firstName(name)} ji,` : 'Hi,';
   const svc = serviceList(candidate.services);
   const on = candidate.visitDate ? `${spokenDate(candidate.visitDate)} ko ` : '';
   const asked = `${who} aapne ${on}hamare yahan ${svc} service li thi. Kaisa raha aapka experience?`;
-  switch (candidate.kind) {
+  const body = (() => { switch (candidate.kind) {
     case 'feedback': return `${asked} Koi bhi baat ho to zaroor batayiye, apna khayal rakhiye. 🙏`;
     case 'recall': return `${asked} Ab dobara karwane ka time ho gaya hai, jab aapko convenient ho bata dijiye. 😊`;
     case 'checkin': return `${asked} Kaafi time se aapse mulaqat nahi hui, jab bhi mann ho zaroor aaiye. 😊`;
     case 'offer': return `${asked} Aapke liye ek offer hai: ${offer?.title || 'our offer'}${offer?.price != null ? ` sirf ₹${Number(offer.price)}` : ''}. Interested hon to bataiye!`;
     default: return `${who} aap kaise hain?`;
-  }
+  } })();
+  return greetingOnOwnLine(body);
 }
 /** The model sees the offer's real title and price; it is told never to go beyond them. */
 function offerBlock(offer) {
@@ -133,7 +137,7 @@ export async function composeDraft({ candidate, profile, messages = [], offer = 
     `You write WhatsApp messages as the owner of ${business}, to a customer who has already been to the studio. It must read like the owner typed it personally for this one person, never like marketing or an automated reminder.`,
     '1. Read the customer\'s whole chat history and visit history first. Continue from it: match how the two of you talk (language, "aap" or first name, how formal, emojis), and pick up anything personal they mentioned (an occasion, a concern, a preference) when it fits naturally. Never repeat something you already said and never ask what they already answered.',
     '2. Write in the customer\'s language. If there is no chat, or it is unclear, use warm, respectful Hinglish (Hindi in English letters).',
-    '3. Unless the chat shows they talk differently, the shape is: a greeting with their name; which service they took and on what date; a question about how the experience was, for example "Aapne 12 November ko hamare yahan facial service li thi, kaisa raha aapka experience?"; then the caring line or suggestion the purpose asks for. Use your own fresh wording, not this example every time.',
+    '3. Unless the chat shows they talk differently, the shape is: the first line is only the greeting with their name (for example "Hi Priya,"); the message starts on the next line with which service they took and on what date; a question about how the experience was, for example "Aapne 12 November ko hamare yahan facial service li thi, kaisa raha aapka experience?"; then the caring line or suggestion the purpose asks for. Use your own fresh wording, not this example every time.',
     '4. Caring and unhurried: two to four short sentences, about 300 characters. No pressure, no urgency, no guilt, no "limited time", and no polished advertising phrases such as "pamper yourself" or "glow like never before".',
     '5. Suggest only services from SERVICES YOU CAN SUGGEST, chosen because they suit what this customer has had, and say in a few plain words why. No medical claims or promises of results.',
     '6. If the chat shows they were unhappy or had a problem that is still open, only show care about that and ask how they are. Suggest and offer nothing.',
@@ -179,6 +183,6 @@ export async function composeDraft({ candidate, profile, messages = [], offer = 
     'Write the message.'
   ].filter((line, i, all) => line !== '' || all[i - 1] !== '').join('\n');
 
-  const text = tidy(await askClaude({ system, user, effort: 'medium' })).slice(0, MAX_CHARS);
+  const text = greetingOnOwnLine(tidy(await askClaude({ system, user, effort: 'medium' }))).slice(0, MAX_CHARS);
   return { text, usedAI: true };
 }
