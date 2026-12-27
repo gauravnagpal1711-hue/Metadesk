@@ -93,8 +93,8 @@ export const CONTACT_KINDS = ['feedback', 'recall', 'checkin'];
  * Style variants the learning loop ranks. Only the *wording* varies: the caps, cycles and opt-outs never do.
  */
 export const STYLE_VARIANTS = {
-  warm_short: 'Very short and warm, two sentences at most, like a quick note from a friend.',
-  question_first: 'Open with one easy question about them or their last visit, then one soft line.',
+  warm_short: 'Short and warm, like a quick personal note.',
+  question_first: 'Right after the greeting, ask about their experience, then mention the service and date.',
   benefit_led: 'Mention in one line what the service does for them (its benefit), then a gentle question.',
   casual_chatty: 'Relaxed and chatty, as if continuing an old conversation. One small emoji at most.'
 };
