@@ -121,7 +121,8 @@ export default function CreateCampaignModal({ creatives, initialCreativeId, brie
     setName(d?.name || c.label || c.headline || '');
     if (d) {
       setBudget(s.budget);
-      setLoc(s.loc);
+      // No saved shop location: keep the one already filled in.
+      setLoc((cur) => (s.loc.center ? s.loc : { ...s.loc, center: cur.center }));
       setStartMode(s.startMode);
       setStartAt(s.startAt);
       setEndAt(s.endAt);
@@ -133,6 +134,14 @@ export default function CreateCampaignModal({ creatives, initialCreativeId, brie
       setBidCap(s.bidCap);
     }
   }
+  // The modal can open before the creatives have loaded. The dropdown then shows
+  // its first option with nothing really selected, so select it once they arrive.
+  useEffect(() => {
+    if (chosen || !first) return;
+    if (brief) setCreativeId(first.id); // the form already holds the brief's own details
+    else pickCreative(first.id);
+  }, [ready]); // eslint-disable-line
+
   function toggleGender(g) {
     if (g === 'all') return setGenders(['all']);
     setGenders((cur) => {
