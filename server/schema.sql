@@ -45,6 +45,9 @@ ALTER TABLE creatives ADD COLUMN IF NOT EXISTS campaign_defaults JSONB;
 ALTER TABLE creatives ADD COLUMN IF NOT EXISTS video_status TEXT;
 ALTER TABLE creatives ADD COLUMN IF NOT EXISTS video_operation_name TEXT;
 ALTER TABLE creatives ADD COLUMN IF NOT EXISTS video_error TEXT;
+-- An uploaded video is a file on the app volume (services/creativeVideos.js):
+-- video_file is its name and video_url is /api/creatives/<id>/video.
+ALTER TABLE creatives ADD COLUMN IF NOT EXISTS video_file TEXT;
 -- A freshly generated image/video lands as status='review': it shows in the
 -- gallery as an unsaved draft until the user Saves it (→ 'draft'), Discards it
 -- (deleted), or ignores it — in which case it's auto-deleted once

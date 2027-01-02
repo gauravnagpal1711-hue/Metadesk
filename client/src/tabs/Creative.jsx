@@ -28,6 +28,9 @@ function friendlyProvider(provider) {
   return '✨ Made with AI';
 }
 
+const MAX_VIDEO_MB = 200; // keep in step with server/services/creativeVideos.js
+const MAX_IMAGE_MB = 18; // images travel as base64 inside a 25 MB request
+
 /** Whole days left before an unsaved draft is auto-deleted (0 once it's due). */
 function daysLeft(ts) {
   if (!ts) return null;
@@ -67,6 +70,7 @@ export default function Creative() {
   const [promptModal, setPromptModal] = useState(null); // null closed, else { text, phase, reviewId }
   const [gallery, setGallery] = useState([]);
   const [busy, setBusy] = useState('');
+  const [progress, setProgress] = useState(null); // video upload %, null when not uploading one
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
   const fileRef = useRef(null);
@@ -234,22 +238,35 @@ export default function Creative() {
     if (!files.length) return;
     setBusy('upload');
     setError('');
-    try {
-      for (const file of files) {
+    const problems = [];
+    for (const file of files) {
+      try {
+        const sizeMb = file.size / 1024 / 1024;
+        if (file.type.startsWith('video/') || /\.(mp4|m4v|mov|webm)$/i.test(file.name)) {
+          if (sizeMb > MAX_VIDEO_MB) throw new Error(`the video is ${Math.round(sizeMb)} MB, and the limit is ${MAX_VIDEO_MB} MB.`);
+          setProgress(0);
+          const video = await api.uploadFile(`/creatives/upload-video?name=${encodeURIComponent(file.name)}`, file, setProgress);
+          setGallery((g) => [video, ...g]);
+          continue;
+        }
+        if (!file.type.startsWith('image/')) throw new Error('only images and videos can be uploaded here.');
+        if (sizeMb > MAX_IMAGE_MB) throw new Error(`the image is ${Math.round(sizeMb)} MB, and the limit is ${MAX_IMAGE_MB} MB.`);
         const dataUrl = await new Promise((resolve, reject) => {
           const r = new FileReader();
           r.onload = () => resolve(r.result);
-          r.onerror = () => reject(new Error(`Could not read ${file.name}.`));
+          r.onerror = () => reject(new Error('could not read the file.'));
           r.readAsDataURL(file);
         });
         const created = await api.post('/creatives/upload', { imageData: dataUrl });
         setGallery((g) => [created, ...g]);
+      } catch (e) {
+        problems.push(`Could not upload ${file.name}: ${e.message}`);
+      } finally {
+        setProgress(null);
       }
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setBusy('');
     }
+    setError(problems.join(' '));
+    setBusy('');
   }
 
   async function approve(id) {
@@ -574,6 +591,8 @@ export default function Creative() {
         </>
       )}
 
+      {/* Repeated here because the notice at the top is off screen from the gallery. */}
+      {error && <div className="notice bad" style={{ marginTop: 28 }}>{error}</div>}
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '28px 0 12px' }}>
         <h2 style={{ margin: 0, fontSize: 16 }}>Gallery</h2>
         <span className="mono-label">{gallery.length} creatives</span>
@@ -583,12 +602,14 @@ export default function Creative() {
           onClick={() => fileRef.current?.click()}
           disabled={busy === 'upload'}
         >
-          {busy === 'upload' ? 'Uploading…' : '📤 Upload content'}
+          {busy !== 'upload' ? '📤 Upload image or video'
+            : progress === null ? 'Uploading…'
+              : progress < 100 ? `Uploading… ${progress}%` : 'Saving…'}
         </button>
         <input
           ref={fileRef}
           type="file"
-          accept="image/*"
+          accept="image/*,video/*"
           multiple
           style={{ display: 'none' }}
           onChange={(e) => upload(e.target.files)}
@@ -612,7 +633,7 @@ export default function Creative() {
                 <div className="video-pending bad">{c.video_error || 'Video generation failed.'}</div>
               )}
               {c.kind === 'video' && c.video_status === 'ready' && c.video_url && (
-                <video src={c.video_url} controls />
+                <video src={c.video_url} controls preload="metadata" />
               )}
               <div className="body">
                 <div className="hl">{c.label || c.headline || 'Untitled'}</div>
@@ -630,7 +651,7 @@ export default function Creative() {
               </div>
               <div className="acts">
                 {c.image_data && <a className="btn sm" href={c.image_data} download={`creative-${c.id}.png`}>Download</a>}
-                {c.video_url && <a className="btn sm" href={c.video_url} download={`creative-${c.id}.mp4`}>Download</a>}
+                {c.video_url && <a className="btn sm" href={c.video_url} download={`creative-${c.id}.${c.video_file?.split('.').pop() || 'mp4'}`}>Download</a>}
                 {c.status === 'review' ? (
                   <>
                     <button className="btn sm" onClick={() => keepDraft(c.id)} disabled={busy === 'keep'}>Save to gallery</button>

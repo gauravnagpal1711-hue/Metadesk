@@ -8,6 +8,8 @@
  * Every Graph call takes an explicit `conn` object so nothing is shared between
  * tenants.
  */
+import { openAsBlob } from 'node:fs';
+import path from 'node:path';
 import { q, getSetting, setSetting } from '../db.js';
 
 const VERSION = process.env.META_API_VERSION || 'v21.0';
@@ -382,17 +384,27 @@ export async function uploadAdImage(conn, dataUrl) {
 }
 
 /**
- * Upload a data-URL video to the ad account (multipart). Returns the video id.
+ * Upload a video to the ad account (multipart). Returns the video id. `video` is
+ * a data URL (AI-generated) or { path, mime } for an uploaded file on disk.
  * Meta processes the video asynchronously — the id is usable straight away for a
  * PAUSED ad, but the thumbnail (getVideoThumbnail) takes a few more seconds.
  */
-export async function uploadAdVideo(conn, dataUrl) {
-  const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl || '');
-  if (!m) throw new Error('The creative has no usable video to upload.');
+export async function uploadAdVideo(conn, video) {
+  let blob;
+  let fileName = 'creative.mp4';
+  if (video?.path) {
+    blob = await openAsBlob(video.path, { type: video.mime })
+      .catch(() => { throw new Error('The uploaded video file is missing. Upload it again.'); });
+    fileName = `creative${path.extname(video.path)}`;
+  } else {
+    const m = /^data:([^;]+);base64,(.*)$/.exec(video || '');
+    if (!m) throw new Error('The creative has no usable video to upload.');
+    blob = new Blob([Buffer.from(m[2], 'base64')], { type: m[1] || 'video/mp4' });
+  }
   const form = new FormData();
   form.append('access_token', conn.accessToken);
   form.append('name', 'Ads Desk creative');
-  form.append('source', new Blob([Buffer.from(m[2], 'base64')], { type: m[1] || 'video/mp4' }), 'creative.mp4');
+  form.append('source', blob, fileName);
   const res = await fetch(`${BASE}/${accountId(conn)}/advideos`, { method: 'POST', body: form });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || !json.id) throw new Error(json?.error?.message || 'Meta rejected the video upload.');

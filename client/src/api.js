@@ -16,7 +16,29 @@ async function request(path, options = {}) {
   return data;
 }
 
+/** Send one file as the raw request body, reporting progress from 0 to 100.
+ *  Uses XHR because fetch cannot report upload progress. */
+function uploadFile(path, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `/api${path}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onload = () => {
+      let data = null;
+      try { data = JSON.parse(xhr.responseText); } catch { /* not JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300 && data) return resolve(data);
+      reject(new Error(data?.error || `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error('The upload was interrupted. Check your internet connection and try again.'));
+    xhr.send(file);
+  });
+}
+
 export const api = {
+  uploadFile,
   get: (p) => request(p),
   post: (p, body) => request(p, { method: 'POST', body }),
   patch: (p, body) => request(p, { method: 'PATCH', body }),

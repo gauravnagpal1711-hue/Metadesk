@@ -80,6 +80,9 @@ app.get('*', (req, res, next) => {
 });
 
 app.use((err, req, res, next) => {
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'This file is too large to upload.' });
+  }
   console.error(err);
   res.status(500).json({ error: err.message || 'Something went wrong on the server.' });
 });
@@ -186,10 +189,12 @@ if (process.env.ADS_DESK_NO_BOOT !== '1') initDb()
     // Likewise for Existing Customers: a failed migration leaves that module unusable, not the app down.
     await applyExistingCustomersMigration().catch((e) => console.error('Existing Customers migration failed:', e.message));
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(`Meta Ads Manager listening on ${PORT}`);
       if (followUpsReady) startScheduler();
     });
+    // Node's default of 5 minutes cuts off a large video on a slow connection.
+    server.requestTimeout = 20 * 60 * 1000;
 
     // Per-tenant: syncEverything() loops users with a connected Meta account and
     // no-ops for those without, so a connection made later starts syncing on its own.

@@ -2,6 +2,7 @@ import express from 'express';
 import { q } from '../db.js';
 import { generateImage, generateCopy, imageProvider, copyProvider, videoProvider, startVideo, pollVideo } from '../services/ai.js';
 import { syncBriefForCreative } from './campaignBriefs.js';
+import { saveVideo, deleteVideo, videoPath, videoMime } from '../services/creativeVideos.js';
 
 export const creativesRouter = express.Router();
 
@@ -110,6 +111,50 @@ creativesRouter.post('/upload', async (req, res, next) => {
   }
 });
 
+/** Save a video made elsewhere. The request body is the raw file, and ?name= is
+ *  its original file name. */
+creativesRouter.post('/upload-video', async (req, res, next) => {
+  let file;
+  try {
+    const name = String(req.query.name || '');
+    file = await saveVideo(req.user.id, req, name);
+    const { rows } = await q(
+      `INSERT INTO creatives (id, kind, prompt, provider, video_url, video_file, video_status, user_id)
+       SELECT n, 'video', $1, 'manual', '/api/creatives/' || n || '/video', $2, 'ready', $3
+       FROM nextval(pg_get_serial_sequence('creatives', 'id')) AS n RETURNING *`,
+      ['Uploaded video', file, req.user.id]
+    );
+    res.json(rows[0]);
+  } catch (e) {
+    if (file) await deleteVideo(req.user.id, file);
+    if (e.status) return res.status(e.status).json({ error: e.message });
+    next(e);
+  }
+});
+
+/** Play or download an uploaded video (sendFile handles seeking). */
+creativesRouter.get('/:id/video', async (req, res, next) => {
+  try {
+    const { rows } = await q('SELECT video_file FROM creatives WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+    const file = rows[0]?.video_file;
+    if (!file) return res.status(404).json({ error: 'That video no longer exists.' });
+    res.sendFile(videoPath(req.user.id, file), {
+      cacheControl: false,
+      headers: {
+        'Content-Type': videoMime(file),
+        'Cache-Control': 'private, max-age=86400',
+        'X-Content-Type-Options': 'nosniff'
+      }
+    }, (err) => {
+      if (!err || res.headersSent) return;
+      if (err.status === 404) res.status(404).json({ error: 'That video file is missing. Upload it again.' });
+      else next(err);
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
 /** Save an unsaved 'review' draft to the gallery for good: clears the 30-day
  *  expiry and moves it into the normal 'draft' state (Approve is still separate). */
 creativesRouter.post('/:id/keep', async (req, res, next) => {
@@ -162,8 +207,12 @@ creativesRouter.patch('/:id', async (req, res, next) => {
 
 creativesRouter.delete('/:id', async (req, res, next) => {
   try {
-    const { rowCount } = await q('DELETE FROM creatives WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
-    if (!rowCount) return res.status(404).json({ error: 'That creative no longer exists.' });
+    const { rows } = await q(
+      'DELETE FROM creatives WHERE id = $1 AND user_id = $2 RETURNING video_file',
+      [req.params.id, req.user.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'That creative no longer exists.' });
+    await deleteVideo(req.user.id, rows[0].video_file);
     res.json({ ok: true });
   } catch (e) {
     next(e);

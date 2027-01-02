@@ -5,6 +5,7 @@ import {
   createCampaign, createAdSet, uploadAdImage, uploadAdVideo, getVideoThumbnail,
   createCreative, createLeadFormCreative, createAd, deleteObject
 } from '../services/meta.js';
+import { videoPath, videoMime } from '../services/creativeVideos.js';
 
 export const campaignBriefsRouter = express.Router();
 
@@ -250,7 +251,7 @@ campaignBriefsRouter.post('/:id/launch', async (req, res, next) => {
     if (!brief.daily_budget) return res.status(400).json({ error: 'Set a daily budget before launching.' });
 
     const { rows: cr } = await q(
-      `SELECT ${CREATIVE_FIELDS} FROM creatives WHERE id = $1 AND user_id = $2`,
+      `SELECT ${CREATIVE_FIELDS}, video_file FROM creatives WHERE id = $1 AND user_id = $2`,
       [brief.creative_id, uid]
     );
     const creative = cr[0];
@@ -311,7 +312,9 @@ campaignBriefsRouter.post('/:id/launch', async (req, res, next) => {
       }));
       if (isVideo) {
         step = 'video upload';
-        videoId = await uploadAdVideo(conn, creative.video_url);
+        videoId = await uploadAdVideo(conn, creative.video_file
+          ? { path: videoPath(uid, creative.video_file), mime: videoMime(creative.video_file) }
+          : creative.video_url);
         step = 'video thumbnail';
         thumbnailUrl = await getVideoThumbnail(conn, videoId);
         if (!thumbnailUrl) throw new Error('Meta is still processing the video thumbnail — wait a minute and retry.');

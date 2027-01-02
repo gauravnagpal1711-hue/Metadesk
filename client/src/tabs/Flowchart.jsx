@@ -126,7 +126,7 @@ export default function Flowchart() {
 
   const waNumber = step('whatsapp').status === 'done';
   const advertiseNodes = withCurrent([
-    { key: 'create', title: 'Create your artwork', detail: 'Generate an image/video with AI, or upload your own.', how: 'Advertise your Brand tab → Generate, or "Upload content".', status: status('creative') },
+    { key: 'create', title: 'Create your artwork', detail: 'Generate an image/video with AI, or upload your own.', how: 'Advertise your Brand tab → Generate, or "Upload image or video".', status: status('creative') },
     { key: 'gallery', title: 'Artwork saved to Gallery', detail: 'Every design you keep lands in the Gallery below the brief box.', status: status('creative') },
     { key: 'setup', title: 'Click "Set up for campaign"', detail: 'Add headline, ad copy, daily budget-relevant details and pick where taps go.', how: 'On the saved artwork’s card → "Set up for campaign".', status: status('campaign_setup') }
   ]);
